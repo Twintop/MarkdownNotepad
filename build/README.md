@@ -52,14 +52,16 @@ To update it, copy those three files from the new tag. `Libs\LibStub.lua` is Lib
 
 Before tagging, stamp `## Version:` and `## X-ReleaseDate:` in `MarkdownNotepad.toc` and add the release's
 section to the top of `NewsContent.lua`; the packager rewrites none of them. Then push a tag whose version matches
-the TOC: `1.0.0-release`, `1.0.0-beta01`, or `1.0.0-alpha01`.
+the TOC: `1.0.0-release`, `1.0.0-beta01`, or `1.0.0-alpha01`; a letter after the version, as in `1.0.1a-release`,
+marks a fix or a TOC update.
 
 The workflow in `.github\workflows\release.yml` runs the checks in `checks.yml`, stages the zip with
 `stage.ps1` as a workflow artifact, and hands the checkout to the BigWigs packager. The packager builds the
 zip, creates the GitHub release with it attached, and uploads to CurseForge and Wago when the TOC has an
 `X-Curse-Project-ID` or `X-Wago-ID` line and the `CF_API_KEY` or `WAGO_API_TOKEN` secret exists. A tag
 containing `alpha` or `beta` is a pre-release everywhere. The changelog on every site is the newest release's
-section of `NewsContent.lua` (from its first `# ` heading to the next), which the workflow writes to `CHANGELOG.md`.
+section of `NewsContent.lua` (from its first `# ` heading to the next, or to a `---` rule), which the workflow
+writes to `CHANGELOG.md`.
 
 **Dry run.** Run the workflow by hand (workflow_dispatch): the packager builds the zip with `-d` (no uploads,
 no GitHub release) and the zip is attached to the run as the `packager` artifact.

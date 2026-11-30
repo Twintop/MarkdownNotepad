@@ -2,6 +2,7 @@ name: Release
 
 # Tags:
 #   1.0.0-release  -> release
+#   1.0.1a-release -> release (a letter after the version: a fix or a TOC update)
 #   1.0.0-beta01   -> pre-release
 #   1.0.0-alpha01  -> pre-release
 # The checks job runs checks.yml, the same offline checks every pull request runs. The stage job then builds the
@@ -53,7 +54,7 @@ jobs:
             RELEASE_TYPE="${{ github.event.inputs.releaseType }}"
           else
             TAG="${GITHUB_REF_NAME}"
-            if [[ "$TAG" =~ ^([0-9][0-9.]*)-(release|beta[0-9]*|alpha[0-9]*)$ ]]; then
+            if [[ "$TAG" =~ ^([0-9][0-9.]*[a-z]?)-(release|beta[0-9]*|alpha[0-9]*)$ ]]; then
               VERSION="${BASH_REMATCH[1]}"; RELEASE_TYPE="${BASH_REMATCH[2]}"
             else
               echo "Tag '$TAG' is not <version>-<release|betaNN|alphaNN>"; exit 1
@@ -115,8 +116,9 @@ jobs:
       - name: Write the changelog from NewsContent.lua
         shell: bash
         run: |
-          # The newest release's section: from the first "# " heading to the next one or the end of the string.
-          awk '/^\]====\]/ { exit } /^# / { if (found) exit; found = 1 } found' NewsContent.lua | tr -d '\r' > CHANGELOG.md
+          # The newest release's section: from the first "# " heading to the next one, a "---" rule between
+          # releases, or the end of the string.
+          awk '/^\]====\]/ { exit } /^---[[:space:]]*$/ { if (found) exit } /^# / { if (found) exit; found = 1 } found' NewsContent.lua | tr -d '\r' > CHANGELOG.md
           if [ ! -s CHANGELOG.md ]; then echo "NewsContent.lua has no release section."; exit 1; fi
           cat CHANGELOG.md
 
