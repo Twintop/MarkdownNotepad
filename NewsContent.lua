@@ -3,7 +3,7 @@ local _, ns = ...
 -- Changelog shown by the News window (News.lua renders it). Markdown; newest release first.
 ns.NewsContent = [====[
 
-# 1.0.2-release (2026-11-30)
+# 1.0.1a-release (2026-11-30)
 - TOC update for retail patch 12.1.7.
 
 ---
