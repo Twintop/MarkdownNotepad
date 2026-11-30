@@ -3,6 +3,11 @@ local _, ns = ...
 -- Changelog shown by the News window (News.lua renders it). Markdown; newest release first.
 ns.NewsContent = [====[
 
+# 1.0.2-release (2026-11-30)
+- TOC update for retail patch 12.1.7.
+
+---
+
 # 1.0.1-release (2026-11-17)
 
 ## Notes
@@ -16,6 +21,8 @@ ns.NewsContent = [====[
 
 - On WoW Forever, the editor and preview now show the first time the editor opens, instead of an empty window until a note was pinned.
 - Updated LibSimpleHTMLMarkdown, the library that renders notes, to 1.0.5.
+
+---
 
 # 1.0.0-release (2026-11-16)
 

@@ -1,10 +1,10 @@
-## Interface: 120105, 50504, 40402, 38002, 30405, 20506, 16001, 11509
+## Interface: 120105, 120107, 50504, 40402, 38002, 30405, 20506, 16001, 11509
 ## Title: Markdown Notepad
 ## Notes: Write notes in Markdown, preview them as you type, and keep them on screen.
 ## Author: Twintop
-## Version: 1.0.1
+## Version: 1.0.2
 ## X-ReleaseType: release
-## X-ReleaseDate: 2026-11-17
+## X-ReleaseDate: 2026-11-30
 ## IconTexture: Interface\Icons\INV_Misc_Note_01
 ## SavedVariables: MarkdownNotepadDB
 ## SavedVariablesPerCharacter: MarkdownNotepadCharDB
