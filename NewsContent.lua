@@ -3,6 +3,15 @@ local _, ns = ...
 -- Changelog shown by the News window (News.lua renders it). Markdown; newest release first.
 ns.NewsContent = [====[
 
+# 1.1.0-release (unreleased)
+
+## Notes
+
+- **To-do lists you can check off**: click the box of a task (`- [ ] Buy flasks`) in the preview or in a pinned note to check it, and click it again to clear it. A click in the preview is a change like any other: Undo takes it back.
+- A **locked** pinned note takes clicks on its task boxes too, without holding Alt. Every other click still goes through it to the game.
+
+---
+
 # 1.0.1a-release (2026-11-30)
 - TOC update for retail patch 12.1.7.
 
