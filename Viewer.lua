@@ -44,7 +44,7 @@ local function Apply(f)
   local state = f.state
   f:SetBackdropColor(0.02, 0.02, 0.03, state.bgAlpha or 0.6)
   f.locked = state.locked
-  f.interactive = nil -- Update sets the mouse up again
+  f.interactive, f.htmlMouse = nil, nil -- Update sets the mouse up again
   f.hovered = nil
 
   -- Unlocked, the note starts below the title bar, which is always there. Locked, the bar shows
@@ -100,8 +100,25 @@ local function OnUpdate(f, elapsed)
   if interactive ~= f.interactive then
     f.interactive = interactive
     f:EnableMouse(interactive)
-    f.html:EnableMouse(interactive)
     f.hovered = nil
+  end
+
+  -- Neither do a locked note's task boxes, so a to-do list can be checked off as it is. The note
+  -- takes clicks only while the cursor is on a box; the rest of the time it only watches the
+  -- mouse move, which is how it's told the cursor is on one, and clicks go through it. (A note
+  -- with no boxes, or a client that can't watch without taking clicks, lets the mouse be.)
+  local html = f.html
+  if not hovered then html.mdnOverTask = nil end
+  local mouse = "all"
+  if not interactive then
+    local watches = (html.mdnTasks or 0) > 0 and html.SetMouseClickEnabled
+    mouse = not watches and "none" or html.mdnOverTask and "all" or "watch"
+  end
+  html.mdnTasksOnly = not interactive or nil
+  if mouse ~= f.htmlMouse then
+    f.htmlMouse = mouse
+    html:EnableMouse(mouse ~= "none")
+    if html.SetMouseClickEnabled then html:SetMouseClickEnabled(mouse == "all") end
   end
   if hovered ~= f.hovered then
     f.hovered = hovered
@@ -137,6 +154,16 @@ local function CreateWindow()
   html:SetSize(200, 1)
   scroll:SetScrollChild(html)
   R:Setup(html, true)
+  -- A click on a task's box checks it, in the saved note. The editor, if it has the note, makes
+  -- the same change in its text.
+  html.mdnOnTask = function(n)
+    local id = f.noteId
+    local note = Notes:Get(id)
+    local text, old, at = R:ToggleTask(html, n)
+    if not (note and text) then return end
+    Notes:Save(id, note.title, text, note.scope)
+    ns.Editor:TaskToggled(id, old, text, at)
+  end
   -- dragging the text moves the window too
   html:RegisterForDrag("LeftButton")
   html:SetScript("OnDragStart", function() if not f.locked then f:StartMoving() end end)

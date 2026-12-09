@@ -457,6 +457,125 @@ T.test("notes keep their line breaks", function()
   ok(not news._text:find("<br", 1, true), "a frame that isn't a note's joins them")
 end)
 
+T.test("checking a task's box", function()
+  if not ns.LSHM then return end
+  local function lines(...) return table.concat({ ... }, "\n") end
+  -- the links in what a frame shows, in order
+  local function links(html)
+    local out = {}
+    for link in html._text:gmatch('<a href="(mdntask:%d+)">') do out[#out + 1] = link end
+    return table.concat(out, " ")
+  end
+
+  -- four boxes are shown; the two in code are text
+  local note = Notes:Create("To do", lines(
+    "- [ ] one", "- [x] two", "", "```", "- [ ] fenced", "```", "", "    - [ ] indented", "",
+    "> 1. [ ] quoted", "", "- [ ] last"), "account")
+  E:LoadNote(note.id)
+  MOCK.Tick()
+  local preview = E.previewHTML
+  eq(links(preview), "mdntask:1 mdntask:2 mdntask:3 mdntask:4", "each box shown is a link, numbered")
+  eq(preview.mdnTasks, 4)
+
+  -- in the preview, a click changes the editor's text
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdntask:1", "")
+  eq(E.editor:GetText():match("[^\n]+"), "- [x] one", "a click checks the box")
+  ok(E.dirty, "which is a change to save")
+  ok(preview._text:find('<a href="mdntask:1">|TInterface\\RaidFrame\\ReadyCheck-Ready', 1, true), "and the preview shows it")
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdntask:2", "")
+  ok(E.editor:GetText():find("- [ ] two", 1, true), "a click on a checked box clears it")
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdntask:3", "")
+  ok(E.editor:GetText():find("> 1. [x] quoted", 1, true), "the third box shown is the fifth in the text")
+  ok(E.editor:GetText():find("- [ ] fenced", 1, true) and E.editor:GetText():find("    - [ ] indented", 1, true),
+    "the ones in code stay as written")
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdntask:4", "")
+  ok(E.editor:GetText():find("- [x] last", 1, true))
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdntask:9", "")
+  ctrl("Z")
+  ok(E.editor:GetText():find("- [ ] last", 1, true), "Undo takes a click back")
+  -- a preview that's behind the text is only brought up to date
+  E.editor.editBox:SetFocus()
+  E.editor.editBox:SetCursorPosition(0)
+  MOCK.Paste(E.editor.editBox, "- [ ] new\n")
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdntask:1", "")
+  ok(E.editor:GetText():find("^%- %[ %] new\n%- %[x%] one"), "a click in a preview behind the typing changes nothing")
+  eq(links(preview), "mdntask:1 mdntask:2 mdntask:3 mdntask:4", "until it's shown again")
+  MOCK.Tick()
+  eq(preview.mdnTasks, 5)
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdntask:1", "")
+  ok(not GameTooltip:IsShown() or GameTooltip._text ~= "mdntask:1", "a box has no tooltip")
+  MOCK.FireScript(preview, "OnHyperlinkLeave", "mdntask:1", "")
+  E:Save()
+
+  -- pinned, a click saves the note, and the editor's text follows
+  local f = V:Open(note.id)
+  MOCK.FireAll("OnSizeChanged", 300, 200)
+  MOCK.Tick()
+  local html = f.html
+  eq(html.mdnTasks, 5)
+  MOCK.FireScript(html, "OnHyperlinkClick", "mdntask:1", "")
+  ok(note.text:find("^%- %[x%] new\n"), "a click in the pinned note saves it")
+  ok(html._text:find('<a href="mdntask:1">|TInterface\\RaidFrame\\ReadyCheck-Ready', 1, true), "and shows it")
+  eq(E.editor:GetText(), note.text, "the editor has the same text")
+  ok(not E.dirty, "with nothing to save")
+  -- with unsaved changes in the editor, the same line changes there
+  E.editor.editBox:SetCursorPosition(0)
+  MOCK.Type(E.editor.editBox, "# Today\n")
+  MOCK.FireScript(html, "OnHyperlinkClick", "mdntask:5", "")
+  ok(note.text:find("- [x] last", 1, true) and not note.text:find("# Today", 1, true), "the saved note gets the click only")
+  ok(E.editor:GetText():find("^# Today\n") and E.editor:GetText():find("- [x] last", 1, true),
+    "and the editor keeps its changes, with the box checked")
+  ok(E.dirty)
+  E:Save()
+
+  -- locked, clicks go through the note, except on a box
+  click(f.lockButton)
+  MOCK.mouseOver = nil
+  MOCK.cursorPos = { 100, 100 }
+  MOCK.Tick()
+  eq(f:IsMouseEnabled(), false, "locked, the window lets clicks through")
+  ok(html:IsMouseEnabled() and not html:IsMouseClickEnabled(), "and so does the note, which watches the mouse")
+  MOCK.FireScript(html, "OnHyperlinkEnter", "note:Raid Plan", "")
+  ok(not html.mdnOverTask, "another link isn't a box")
+  MOCK.FireScript(html, "OnHyperlinkClick", "note:Raid Plan", "")
+  ok(not V:IsOpen(Notes:FindByTitle("Raid Plan").id), "and does nothing while it's locked")
+  MOCK.FireScript(html, "OnHyperlinkEnter", "mdntask:2", "")
+  MOCK.Tick()
+  ok(html:IsMouseClickEnabled(), "with the cursor on a box, the note takes clicks")
+  eq(f:IsMouseEnabled(), false, "the window around it still doesn't")
+  MOCK.FireScript(html, "OnHyperlinkClick", "mdntask:2", "")
+  ok(note.text:find("- [ ] one", 1, true), "so the box can be clicked")
+  MOCK.Tick()
+  ok(html:IsMouseClickEnabled(), "and again, while the cursor stays on it")
+  MOCK.FireScript(html, "OnHyperlinkLeave", "mdntask:2", "")
+  MOCK.Tick()
+  ok(not html:IsMouseClickEnabled(), "off the box, clicks go through again")
+  -- a box the cursor left with the window: nothing says so, but the window knows
+  MOCK.FireScript(html, "OnHyperlinkEnter", "mdntask:2", "")
+  MOCK.cursorPos = nil
+  MOCK.Tick()
+  ok(not html:IsMouseClickEnabled(), "nor does it take clicks once the cursor has left the window")
+  -- holding Alt, it's all in use, as before
+  MOCK.cursorPos = { 100, 100 }
+  MOCK.keys.alt = true
+  MOCK.Tick()
+  ok(f:IsMouseEnabled() and html:IsMouseClickEnabled(), "holding Alt, the whole window takes the mouse")
+  MOCK.keys.alt = false
+  MOCK.cursorPos = nil
+
+  -- a locked note without boxes doesn't watch the mouse
+  E.editor:SetText("no boxes")
+  E:Save()
+  MOCK.Tick()
+  eq(html.mdnTasks, 0)
+  eq(html:IsMouseEnabled(), false, "a locked note with no boxes lets the mouse be")
+
+  V:Close(note.id)
+  ns.charDB.viewers[note.id] = nil
+  Notes:Delete(note.id)
+  E:LoadNote(Notes:FindByTitle("Raid Plan").id)
+end)
+
 T.test("the footer and the news", function()
   local footer = buttons(E.footer)
   local function url(label)
