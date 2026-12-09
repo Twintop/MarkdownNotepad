@@ -26,6 +26,9 @@ Found a bug, or have an idea? [Open an issue](https://github.com/Twintop/Markdow
   and clicks go through it to the game. The mouse wheel still scrolls it; hold Alt over it to use
   it, or right-click *Unpin* in the editor for its settings. Each one has its own background
   opacity, and can fade when the mouse isn't over it. Pinned notes come back at your next login.
+- **To-do lists you can check off.** Click the box of a task (`- [ ] Buy flasks`) in the preview
+  or in a pinned note to check it, and again to clear it. A locked pinned note takes that click
+  too, and no other.
 - **Game links**: shift-click a spell or item while you type (or drag one onto the editor) to
   insert `[Fireball](spell:133)`, which shows the game's tooltip. `[Raid plan](note:Raid Plan)`
   links to another note.

@@ -439,6 +439,17 @@ function E:BuildContent(main)
   html:SetSize(200, 1)
   scroll:SetScrollChild(html)
   R:Setup(html, true)
+  -- A click on a task's box checks it in the text, as a change Undo takes back. The preview
+  -- comes a moment after the typing: one that's behind the text is only brought up to date,
+  -- since its boxes may not be the text's.
+  html.mdnOnTask = function(n)
+    local text, shown = R:ToggleTask(html, n)
+    if shown ~= ed:GetText() then return E:SchedulePreview(true) end
+    if not text then return end
+    local cursor = ed:GetCursor()
+    ed:Commit(text, cursor, cursor)
+    R:SetMarkdown(html, text) -- now, so the box changes under the click
+  end
   W.ScrollBar(scroll, 48)
   scroll:SetScript("OnSizeChanged", function() E:FitPreview() end)
   self.preview, self.previewScroll, self.previewHTML = preview, scroll, html
@@ -776,6 +787,45 @@ function E:Save(auto)
   self.restored = nil
   self:UpdateDirty()
   self:RefreshList()
+end
+
+-- A box was clicked in the pinned note `id`, which saved it: its text went from old to new, by
+-- the character at `at`. If the editor has that note, its text gets the same change, or its next
+-- save would take the change back. With unsaved changes its text isn't the old one, and the
+-- change is made to the same line: where it was, or else the only line that reads the same.
+-- (When there's no telling which line, the editor's text stays as it is.)
+function E:TaskToggled(id, old, new, at)
+  if not self.frame or id ~= self.current.id then return end
+  local ed = self.editor
+  local text = ed:GetText()
+  local target
+  if text == old then
+    target = new
+  else
+    local lineStart = at
+    while lineStart > 1 and old:byte(lineStart - 1) ~= 10 do lineStart = lineStart - 1 end
+    local line = old:match("[^\n]*", lineStart)
+    local _, number = old:sub(1, lineStart - 1):gsub("\n", "")
+    local pos, k, same, matches = 1, 0, nil, {}
+    for candidate in (text .. "\n"):gmatch("([^\n]*)\n") do
+      if candidate == line then
+        matches[#matches + 1] = pos
+        if k == number then same = pos end
+      end
+      pos, k = pos + #candidate + 1, k + 1
+    end
+    local start = same or (#matches == 1 and matches[1]) or nil
+    if start then
+      local box = start + (at - lineStart)
+      target = text:sub(1, box - 1) .. new:sub(at, at) .. text:sub(box + 1)
+    end
+  end
+  if target then
+    local cursor = ed:GetCursor()
+    ed:Commit(target, cursor, cursor)
+  else
+    self:UpdateDirty()
+  end
 end
 
 -- With autosave on, saves the changes now: when it's due, a moment after the last one, or

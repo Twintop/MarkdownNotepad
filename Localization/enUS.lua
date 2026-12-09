@@ -35,7 +35,7 @@ Write in **Markdown** on the left, and see it rendered on the right. *Save* keep
 ## Formatting
 
 - **Bold**, *italic*, ~~struck~~, ==highlighted==, and `code`
-- [ ] A task, and a done one:
+- [ ] A task (click its box, here or in a pinned note, to check it), and a done one:
 - [x] Install Markdown Notepad
 1. Numbered
 2. Lists
@@ -54,7 +54,7 @@ Write in **Markdown** on the left, and see it rendered on the right. *Save* keep
 
 Shift-click a spell or item while you type to link it: [Hearthstone](item:6948). Link another note by its title: [this note](note:%s).
 
-Press **Pin** to keep a note on screen while you play. Its title bar has its settings (background opacity, and fading when the mouse isn't over it) and a padlock: a locked note stays in place and lets clicks through to the game. Hold Alt over it to use it again.
+Press **Pin** to keep a note on screen while you play. Its title bar has its settings (background opacity, and fading when the mouse isn't over it) and a padlock: a locked note stays in place and lets clicks through to the game, except on a task's box. Hold Alt over it to use it again.
 ]]
 
 -- Render.lua
@@ -165,11 +165,11 @@ L["ViewerEditTooltip"] = "Open this note in the editor."
 L["ViewerHoldAlt"] = "Hold Alt to use this window"
 L["Lock"] = "Lock"
 L["Unlock"] = "Unlock"
-L["ViewerLockedTooltip"] = "It's locked: it can't be moved or resized, and clicks go through it to the game. Click to unlock it."
-L["ViewerUnlockedTooltip"] = "Lock it in place: it can't be moved or resized, and clicks go through it to the game. Hold Alt over it to use it again."
+L["ViewerLockedTooltip"] = "It's locked: it can't be moved or resized, and clicks go through it to the game, except on a task's check box. Click to unlock it."
+L["ViewerUnlockedTooltip"] = "Lock it in place: it can't be moved or resized, and clicks go through it to the game, except on a task's check box. Hold Alt over it to use it again."
 L["ViewerFade"] = "Fade when the mouse isn't over it"
 L["ViewerLockInPlace"] = "Lock in place"
-L["ViewerLockInPlaceTooltip"] = "A locked window can't be moved or resized, and clicks go through it to the game; the mouse wheel still scrolls it. Hold Alt over it to use its buttons, right-click Unpin in the editor, or type /mdn unlock."
+L["ViewerLockInPlaceTooltip"] = "A locked window can't be moved or resized, and clicks go through it to the game; the mouse wheel still scrolls it, and a click still checks a task's box. Hold Alt over it to use its buttons, right-click Unpin in the editor, or type /mdn unlock."
 
 -- News.lua
 L["NewsHeader"] = "Markdown Notepad Updates"

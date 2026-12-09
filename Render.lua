@@ -6,9 +6,18 @@ local L = ns.Localization
 local R = {}
 ns.Render = R
 
--- LibSimpleHTMLMarkdown's defaults, with a bullet that reads better than *
+-- A task's box is a link, so a click can check it. The library writes the same text for every
+-- box, so the link it writes holds the box's state (0 open, 1 done), and ToHTML numbers the
+-- links as they come: mdntask:1, mdntask:2, ...
+local TASK = "mdntask"
+local TASK_LINK = '<a href="' .. TASK .. ':%d">'
+local TASK_PATTERN = '<a href="' .. TASK .. ':(%d)">'
+
+-- LibSimpleHTMLMarkdown's defaults, with a bullet that reads better than *, and boxes to click
 local renderer = ns.LSHM and ns.LSHM:New({
   list_marker = "|TInterface\\COMMON\\Indicator-Yellow.PNG:0|t",
+  task_open = TASK_LINK:format(0) .. (ns.LSHM.config.task_open or "[ ]") .. "</a>",
+  task_done = TASK_LINK:format(1) .. (ns.LSHM.config.task_done or "[x]") .. "</a>",
 })
 
 local fonts = {
@@ -58,12 +67,24 @@ end
 R:UpdateFonts()
 ns:On("LOGIN", function() R:UpdateFonts() end)
 
--- the HTML for text: the library's, or the text as plain paragraphs without it. keepBreaks
--- shows every line break in the text.
+-- the library's HTML for text, each task's box a link to its state
+local function LibraryHTML(text, keepBreaks)
+  return renderer:ToHTML(text, keepBreaks and KEEP_BREAKS or nil)
+end
+
+-- The HTML for text, and how many task boxes it has: the library's, or the text as plain
+-- paragraphs without it. keepBreaks shows every line break in the text.
 function R.ToHTML(text, keepBreaks)
-  if renderer then return renderer:ToHTML(text, keepBreaks and KEEP_BREAKS or nil) end
+  if renderer then
+    local tasks = 0
+    local html = LibraryHTML(text, keepBreaks):gsub(TASK_PATTERN, function()
+      tasks = tasks + 1
+      return TASK_LINK:format(tasks)
+    end)
+    return html, tasks
+  end
   local escaped = text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub("|", "||"):gsub("\n", "<br/>")
-  return "<html><body><p>" .. escaped .. "</p></body></html>"
+  return "<html><body><p>" .. escaped .. "</p></body></html>", 0
 end
 
 -- gets a SimpleHTML frame ready to show markdown; note for a frame showing notes
@@ -90,7 +111,9 @@ function R:SetMarkdown(html, text)
     return
   end
   html.mdnText, html.mdnWidth, html.mdnSize, html.mdnBreaks = text, width, size, breaks
-  html:SetText(R.ToHTML(text, breaks))
+  local source, tasks = R.ToHTML(text, breaks)
+  html.mdnTasks = tasks
+  html:SetText(source)
   html:SetHeight(math.max(html:GetContentHeight() or 0, 1))
 end
 
@@ -98,6 +121,74 @@ end
 function R:Relayout(html)
   html.mdnWidth = nil
   self:SetMarkdown(html, frames[html] or "")
+end
+
+------------------------------------------------------------------------------------------------
+-- Task boxes
+------------------------------------------------------------------------------------------------
+
+-- A frame whose boxes can be clicked has html.mdnOnTask(n), called with the number of the box
+-- that was: the frame's owner changes its text with R:ToggleTask and keeps it.
+
+-- the state of each box text shows, in order, as a string of 0s and 1s
+local function BoxStates(text, keepBreaks)
+  local states = {}
+  for state in LibraryHTML(text, keepBreaks):gmatch(TASK_PATTERN) do states[#states + 1] = state end
+  return table.concat(states)
+end
+
+-- Where the character in each box is in text: on every line that could be a task, which has a
+-- box after its list marker (the list may be in a quote). Not all of them are tasks: one in a
+-- code block is shown as it's written.
+local function BoxPositions(text)
+  local found, start = {}, 1
+  while start <= #text do
+    local stop = text:find("\n", start, true) or #text + 1
+    local at = text:sub(start, stop - 1):match("^[%s>]*%S+%s+%[()[ xX]%]%s")
+    if at then found[#found + 1] = start + at - 1 end
+    start = stop + 1
+  end
+  return found
+end
+
+local MAX_TRIES = 20
+
+-- Text with the nth box it shows checked, or cleared if it was checked, and where in text that
+-- box's character is; nil if the box isn't found. Only the library knows which lines are tasks,
+-- so it's asked: a line's box is changed and the text rendered, and that line is the one if the
+-- nth box shown changed and no other did. It's the nth line with a box unless one before it
+-- isn't a task, so the search starts there and goes on down the text.
+local function ToggleTask(text, n, keepBreaks)
+  if not renderer then return end
+  local states = BoxStates(text, keepBreaks)
+  local state = states:sub(n, n)
+  if state == "" then return end
+  local want = states:sub(1, n - 1) .. (state == "0" and "1" or "0") .. states:sub(n + 1)
+  local found, tries = BoxPositions(text), 0
+  local function try(k)
+    local at = found[k]
+    tries = tries + 1
+    local changed = text:sub(1, at - 1) .. (text:sub(at, at) == " " and "x" or " ") .. text:sub(at + 1)
+    if BoxStates(changed, keepBreaks) == want then return changed, at end
+  end
+  for k = n, #found do
+    if tries >= MAX_TRIES then return end
+    local changed, at = try(k)
+    if changed then return changed, at end
+  end
+  for k = math.min(n - 1, #found), 1, -1 do
+    if tries >= MAX_TRIES then return end
+    local changed, at = try(k)
+    if changed then return changed, at end
+  end
+end
+
+-- html's text with the nth box it shows changed (nil if it can't be), the text it shows now,
+-- and where in the text the box's character is
+function R:ToggleTask(html, n)
+  local text = frames[html] or ""
+  local changed, at = ToggleTask(text, n, KeepBreaks(html))
+  return changed, text, at
 end
 
 ------------------------------------------------------------------------------------------------
@@ -153,7 +244,12 @@ end
 
 function R.OnHyperlinkClick(html, link, text)
   local kind, rest = link:match("^(%a+):(.*)$")
-  if kind == "note" then
+  if kind == TASK then
+    local n = tonumber(rest)
+    if n and html.mdnOnTask then html.mdnOnTask(n) end
+  elseif html.mdnTasksOnly then
+    -- a locked pinned note: only its boxes are used
+  elseif kind == "note" then
     local note = ns.Notes:FindByTitle(rest)
     if note then
       ns.Viewer:Open(note.id)
@@ -173,9 +269,16 @@ function R.OnHyperlinkClick(html, link, text)
   end
 end
 
+-- html.mdnOverTask is set while the cursor is on a task's box: a locked pinned note takes clicks
+-- only then. Its other links show no tooltip, since they can't be clicked.
 function R.OnHyperlinkEnter(html, link)
-  if ns.LSHM and ns.LSHM:ShowLinkTooltip(html, link) then return end
   local kind, rest = link:match("^(%a+):(.*)$")
+  if kind == TASK then
+    html.mdnOverTask = true
+    return
+  end
+  if html.mdnTasksOnly then return end
+  if ns.LSHM and ns.LSHM:ShowLinkTooltip(html, link) then return end
   if kind == "note" then
     GameTooltip:SetOwner(html, "ANCHOR_CURSOR")
     local note = ns.Notes:FindByTitle(rest)
@@ -189,6 +292,7 @@ function R.OnHyperlinkEnter(html, link)
   end
 end
 
-function R.OnHyperlinkLeave()
+function R.OnHyperlinkLeave(html)
+  if html then html.mdnOverTask = nil end
   GameTooltip:Hide()
 end

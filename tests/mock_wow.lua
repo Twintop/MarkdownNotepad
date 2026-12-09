@@ -173,8 +173,14 @@ function F:UnregisterEvent(event)
 end
 function F:GetFrameLevel() return self._level end
 function F:SetFrameLevel(level) self._level = level end
-function F:EnableMouse(on) self._mouse = on and true or false end
+function F:EnableMouse(on) self._mouse = on and true or false; self._clicks = nil end
 function F:IsMouseEnabled() return self._mouse ~= false end
+-- a frame that takes the mouse can leave its clicks to what's under it
+function F:SetMouseClickEnabled(on) self._clicks = on and true or false end
+function F:IsMouseClickEnabled()
+  if self._clicks ~= nil then return self._clicks end
+  return self._mouse ~= false
+end
 function F:EnableMouseWheel(on) self._wheel = on and true or false end
 function F:IsMouseWheelEnabled() return self._wheel or false end
 function F:GetName() return nil end
