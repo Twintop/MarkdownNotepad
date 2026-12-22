@@ -42,6 +42,7 @@ Markup.lua
 Actions.lua
 Core.lua
 Widgets.lua
+Reorder.lua
 Render.lua
 CodeEditor.lua
 Editor.lua

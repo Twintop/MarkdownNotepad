@@ -442,14 +442,22 @@ function E:BuildContent(main)
   -- A click on a task's box checks it in the text, as a change Undo takes back. The preview
   -- comes a moment after the typing: one that's behind the text is only brought up to date,
   -- since its boxes may not be the text's.
-  html.mdnOnTask = function(n)
-    local text, shown = R:ToggleTask(html, n)
+  local function current()
+    if R:GetText(html) == ed:GetText() then return true end
+    E:SchedulePreview(true)
+  end
+  local function change(text, shown)
     if shown ~= ed:GetText() then return E:SchedulePreview(true) end
     if not text then return end
-    local cursor = ed:GetCursor()
+    local cursor = math.min(ed:GetCursor(), #text)
     ed:Commit(text, cursor, cursor)
-    R:SetMarkdown(html, text) -- now, so the box changes under the click
+    R:SetMarkdown(html, text) -- now, so the change shows under the cursor
+    return true
   end
+  html.mdnOnTask = function(n) change(R:ToggleTask(html, n)) end
+  -- a list item dragged to another place in its list is put there, in the same way
+  html.mdnCanMove = current
+  html.mdnOnMove = change
   W.ScrollBar(scroll, 48)
   scroll:SetScript("OnSizeChanged", function() E:FitPreview() end)
   self.preview, self.previewScroll, self.previewHTML = preview, scroll, html
@@ -789,19 +797,26 @@ function E:Save(auto)
   self:RefreshList()
 end
 
--- A box was clicked in the pinned note `id`, which saved it: its text went from old to new, by
--- the character at `at`. If the editor has that note, its text gets the same change, or its next
--- save would take the change back. With unsaved changes its text isn't the old one, and the
--- change is made to the same line: where it was, or else the only line that reads the same.
--- (When there's no telling which line, the editor's text stays as it is.)
-function E:TaskToggled(id, old, new, at)
+-- whether the editor has note `id`, with text that isn't what's saved
+function E:HasUnsavedText(id)
+  local note = Notes:Get(id)
+  return self.frame ~= nil and id == self.current.id and note ~= nil and self.editor:GetText() ~= note.text
+end
+
+-- The pinned note `id` was changed where it's shown, which saved it: its text went from old to
+-- new. If the editor has that note, its text gets the same change, or its next save would take
+-- the change back. With unsaved changes its text isn't the old one; then a change to one
+-- character, the one at `at` (a task's box), is made to the same line: where it was, or else
+-- the only line that reads the same. (When there's no telling which line, the editor's text
+-- stays as it is.)
+function E:PinnedChanged(id, old, new, at)
   if not self.frame or id ~= self.current.id then return end
   local ed = self.editor
   local text = ed:GetText()
   local target
   if text == old then
     target = new
-  else
+  elseif at then
     local lineStart = at
     while lineStart > 1 and old:byte(lineStart - 1) ~= 10 do lineStart = lineStart - 1 end
     local line = old:match("[^\n]*", lineStart)
@@ -821,7 +836,7 @@ function E:TaskToggled(id, old, new, at)
     end
   end
   if target then
-    local cursor = ed:GetCursor()
+    local cursor = math.min(ed:GetCursor(), #target)
     ed:Commit(target, cursor, cursor)
   else
     self:UpdateDirty()

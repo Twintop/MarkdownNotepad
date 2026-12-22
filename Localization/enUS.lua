@@ -38,7 +38,7 @@ Write in **Markdown** on the left, and see it rendered on the right. *Save* keep
 - [ ] A task (click its box, here or in a pinned note, to check it), and a done one:
 - [x] Install Markdown Notepad
 1. Numbered
-2. Lists
+2. Lists (drag an item by the grip to its left to move it)
 
 > [!TIP]
 > Select some text and press a toolbar button to format it, or press Ctrl-B, Ctrl-I, or Ctrl-K.
@@ -167,6 +167,8 @@ L["Lock"] = "Lock"
 L["Unlock"] = "Unlock"
 L["ViewerLockedTooltip"] = "It's locked: it can't be moved or resized, and clicks go through it to the game, except on a task's check box. Click to unlock it."
 L["ViewerUnlockedTooltip"] = "Lock it in place: it can't be moved or resized, and clicks go through it to the game, except on a task's check box. Hold Alt over it to use it again."
+L["MoveItemLabel"] = "Let go to leave it here. Right-click to put it back."
+L["MoveItemUnsaved"] = "The editor has changes to this note that aren't saved. Save them, then move the item."
 L["ViewerFade"] = "Fade when the mouse isn't over it"
 L["ViewerLockInPlace"] = "Lock in place"
 L["ViewerLockInPlaceTooltip"] = "A locked window can't be moved or resized, and clicks go through it to the game; the mouse wheel still scrolls it, and a click still checks a task's box. Hold Alt over it to use its buttons, right-click Unpin in the editor, or type /mdn unlock."

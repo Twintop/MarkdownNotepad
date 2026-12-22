@@ -179,7 +179,7 @@ def localization_files():
     return [name for name in toc_files() if name.startswith("Localization/")]
 
 
-CODE_FILES = ["Core.lua", "Widgets.lua", "Render.lua", "CodeEditor.lua", "Editor.lua", "Viewer.lua", "News.lua"]
+CODE_FILES = ["Core.lua", "Widgets.lua", "Reorder.lua", "Render.lua", "CodeEditor.lua", "Editor.lua", "Viewer.lua", "News.lua"]
 DEFINITION = re.compile(r'^L\["([^"]+)"\]\s*=', re.M)
 
 

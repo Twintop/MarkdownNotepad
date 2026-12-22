@@ -29,6 +29,11 @@ Found a bug, or have an idea? [Open an issue](https://github.com/Twintop/Markdow
 - **To-do lists you can check off.** Click the box of a task (`- [ ] Buy flasks`) in the preview
   or in a pinned note to check it, and again to clear it. A locked pinned note takes that click
   too, and no other.
+- **Lists you can reorder.** Put the mouse over a list item, in the preview or in a pinned note,
+  and a grip shows to its left. Drag the item by the grip, up or down its list: it moves as you
+  go, with its other lines and the items inside it, and a numbered list stays in order. Bullets
+  with numbers right after them are one list to drag in. Let go to leave it there, or right-click to put it back. A locked pinned note keeps its items where
+  they are.
 - **Game links**: shift-click a spell or item while you type (or drag one onto the editor) to
   insert `[Fireball](spell:133)`, which shows the game's tooltip. `[Raid plan](note:Raid Plan)`
   links to another note.

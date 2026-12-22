@@ -576,6 +576,284 @@ T.test("checking a task's box", function()
   E:LoadNote(Notes:FindByTitle("Raid Plan").id)
 end)
 
+T.test("moving a list item in the text", function()
+  if not ns.LSHM then return end
+  local Move = ns.Reorder.Move
+  local function lines(...) return table.concat({ ... }, "\n") end
+  eq(Move("- a\n- b\n- c", 1, 3, true), "- b\n- c\n- a", "down, it goes after the item it's dropped on")
+  eq(Move("- a\n- b\n- c", 3, 1, true), "- c\n- a\n- b", "up, before it")
+  eq(Move("1. one\n2. two\n3. three\n\nafter", 3, 1, true), "1. three\n2. one\n3. two\n\nafter",
+    "the numbers stay in order")
+  eq(Move("- [ ] a\n- [x] b\n- c", 2, 1, true), "- [x] b\n- [ ] a\n- c", "a task takes its box along")
+  eq(Move("- a\n  more a\n  - a1\n  - a2\n- b\n- c", 1, 5, true), "- b\n- c\n- a\n  more a\n  - a1\n  - a2",
+    "an item takes its other lines and the items in it along")
+  eq(Move("- a\n- b\n  - b1\n- c", 1, 3, true), "- b\n  - b1\n- a\n- c", "an item inside another stands for the one it's in")
+  eq(Move("- a\n  - a1\n  - a2\n  - a3\n- b", 4, 2, true), "- a\n  - a3\n  - a1\n  - a2\n- b", "items inside an item move among themselves")
+  eq(Move("- a\n\n- b\n\n- c\n\nafter", 3, 1, true), "- c\n\n- a\n\n- b\n\nafter", "blank lines between items stay between them")
+  eq(Move("- a\n- b\n\n  b2\n\nafter", 2, 1, true), "- b\n\n  b2\n- a\n\nafter", "the last item's second paragraph goes with it")
+  eq(Move("> - a\n> - b\n> - c\n\nx", 1, 3, true), "> - b\n> - c\n> - a\n\nx", "in a quote")
+  eq(Move(lines("- a", "", "```", "- x", "- y", "```", "", "- b", "- c"), 2, 3, true),
+    lines("- a", "", "```", "- x", "- y", "```", "", "- c", "- b"), "the second item shown isn't the second line that looks like one")
+  eq(Move("- a\n- \n- b", 1, 2, true), "- b\n- a\n- ", "a marker with no text is part of the item before it")
+  eq(Move("- a\n- b\n\n> quote\n\nafter", 1, 2, true), "- b\n- a\n\n> quote\n\nafter", "a quote after the list isn't part of its last item")
+  eq(Move("> - a\n> - b\n>\n> more\n\nx", 1, 2, true), "> - b\n> - a\n>\n> more\n\nx", "nor the rest of the quote a list is in")
+  -- bullets, then numbers: two lists, that look like one
+  local mixed = "- a\n- [ ] b\n1. c\n2. d\n\n> quote"
+  eq(Move(mixed, 1, 4, true), "- [ ] b\n- c\n1. d\n2. a\n\n> quote", "an item goes to the end of the list that follows its own")
+  eq(Move(mixed, 3, 4, true), "- a\n- [ ] b\n1. d\n2. c\n\n> quote")
+  eq(Move(mixed, 4, 1, true), "- d\n- a\n1. [ ] b\n2. c\n\n> quote", "and back up into the one before")
+  eq(Move(mixed, 2, 3, true), "- a\n- c\n1. [ ] b\n2. d\n\n> quote", "each place keeps its marker")
+  eq(select(3, Move(mixed, 1, 4, true)), 4, "it says where the item is now")
+  local welcome = "## Formatting\n\n- **Bold**, and `code`\n- [ ] A task\n- [x] Install\n1. Numbered\n2. Lists\n\n> [!TIP]\n> Select some text.\n\n## More"
+  for from = 1, 4 do
+    local moved, count, now = Move(welcome, from, 5, true)
+    ok(moved and count == 5 and now == 5, ("item %d of the welcome note's list goes to its end"):format(from))
+  end
+  eq(Move("- a\n- b\n\n1. c\n2. d", 1, 3, true), "- b\n- c\n\n1. a\n2. d", "with a blank line between the two as well")
+  eq(Move("- a\n  - a1\n  1. a2\n- b", 2, 3, true), "- a\n  - a2\n  1. a1\n- b", "inside an item too")
+  -- moves that aren't made
+  eq(Move("- a\n- b\n\n> - c\n> - d", 1, 3, true), nil, "into a list in a quote")
+  eq(Move("- a\n- b", 1, 1, true), nil, "onto itself")
+  eq(Move("- a\n  - a1\n- b", 1, 2, true), nil, "onto an item inside it")
+  eq(Move("- a\n  - a1\n- b", 2, 3, true), nil, "out of the item it's in")
+  eq(Move("- a\n- b\n\npara\n\n- c\n- d", 1, 3, true), nil, "to another list")
+  eq(Move("- a\n- b", 1, 5, true), nil, "onto an item that isn't there")
+  -- every line is kept, whatever is moved where
+  local text = lines("# Plan", "", "1. first", "   - [ ] sub one", "   - [x] sub two", "2. second", "", "   more of it",
+    "3. third", "", "> - quoted", "> - again", "", "- last list", "- its end", "after it")
+  local function sorted(s)
+    local out = {}
+    for line in (s .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = line:gsub("^([%s>]*)%d+%.", "%1#.") end
+    table.sort(out)
+    return table.concat(out, "\n")
+  end
+  local made = 0
+  for from = 1, 9 do
+    for to = 1, 9 do
+      local moved = Move(text, from, to, true)
+      if moved then
+        made = made + 1
+        eq(sorted(moved), sorted(text), ("every line is kept, moving %d to %d"):format(from, to))
+        eq(select(2, ns.Render.ToHTML(moved, true, true)).items, 9, "and there are as many items")
+      end
+    end
+  end
+  ok(made >= 12, "and the moves within a list are made")
+end)
+
+T.test("dragging a list item", function()
+  if not ns.LSHM then return end
+  local R = ns.Render
+  -- A drag in html: a press with the cursor on the link `from`, the cursor moved off it and
+  -- onto each of the links after it, and the button let go. `during` runs before it is.
+  local function drag(html, from, over, during)
+    MOCK.mouseOver = html
+    MOCK.cursorPos = { 100, 100 }
+    MOCK.FireScript(html, "OnHyperlinkEnter", from, "")
+    MOCK.Tick()
+    MOCK.buttons = { LeftButton = true }
+    MOCK.Tick()
+    MOCK.cursorPos = { 100, 60 }
+    MOCK.FireScript(html, "OnHyperlinkLeave", from, "")
+    MOCK.Tick()
+    for _, link in ipairs(over) do
+      MOCK.FireScript(html, "OnHyperlinkEnter", link, "")
+      MOCK.Tick()
+    end
+    if during then during() end
+    MOCK.buttons = nil
+    MOCK.Tick()
+  end
+
+  local note = Notes:Create("Shopping", "- one\n- [ ] two [x](note:Raid Plan)\n- three\n\npara\n\n1. a\n2. b", "account")
+  E:LoadNote(note.id)
+  MOCK.Tick()
+  local preview = E.previewHTML
+  local ed = E.editor
+  eq(preview.mdnItems, 5)
+  local GRIP = "|TInterface\\AddOns\\MarkdownNotepad\\Media\\Images\\grip.png"
+  local function grips(html) return select(2, html._text:gsub("grip%.png", "")) end
+  for item = 1, 5 do
+    ok(preview._text:find(('<a href="mdngrip:%d">|TInterface\\Store'):format(item), 1, true), "each item has a handle, left of its marker")
+  end
+  eq(grips(preview), 0, "with nothing in it")
+  ok(preview._text:find('<a href="mdnitem:3">', 1, true), "and its text is a link to drop on")
+  -- the grip shows in the handle of the item the cursor is on
+  MOCK.mouseOver, MOCK.cursorPos = preview, { 100, 100 }
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdnitem:2", "")
+  ok(preview._text:find('<a href="mdngrip:2">' .. GRIP, 1, true), "the cursor on an item shows its grip")
+  eq(grips(preview), 1, "and no other")
+  MOCK.FireScript(preview, "OnHyperlinkLeave", "mdnitem:2", "")
+  MOCK.Tick()
+  ok(preview._text:find('<a href="mdngrip:2">' .. GRIP, 1, true), "it stays while the cursor is between the item's links")
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdngrip:4", "")
+  ok(preview._text:find('<a href="mdngrip:4">' .. GRIP, 1, true) and grips(preview) == 1, "the cursor on a handle shows its grip too")
+  MOCK.FireScript(preview, "OnHyperlinkLeave", "mdngrip:4", "")
+  MOCK.mouseOver = nil
+  MOCK.Tick()
+  eq(grips(preview), 0, "the cursor off the note puts it away")
+  ok(preview._text:find('<a href="mdnin:2:note:Raid Plan">|cff3399ffx|r</a>', 1, true), "a link in an item is still a link, in its color")
+
+  -- in the preview, a drag changes the editor's text
+  drag(preview, "mdngrip:1", { "mdnitem:1", "mdnitem:2", "mdnitem:3" }, function()
+    ok(R:IsDragging(preview), "a press on a handle and a move is a drag")
+    ok(preview._text:find('<a href="mdngrip:3">' .. GRIP, 1, true) and grips(preview) == 1, "the item goes where the cursor is, and its grip with it")
+    ok(preview._text:find('<a href="mdnitem:3">|cffffd100', 1, true) and select(2, preview._text:gsub("|cffffd100", "")) == 1, "in the color of an item being dragged")
+    eq(preview._text:match('<a href="mdnitem:3">(.-)</a>'):match("one"), "one", "the preview shows it there")
+    eq(ed:GetText():match("[^\n]+"), "- one", "while the text waits for the drop")
+    ok(not E.dirty)
+    -- the click the release makes, on what it's over, is the drop
+    MOCK.FireScript(preview, "OnHyperlinkClick", "mdnin:2:note:Raid Plan", "x")
+    ok(not V:IsOpen(Notes:FindByTitle("Raid Plan").id), "a link under the cursor isn't clicked by the drop")
+  end)
+  ok(not R:IsDragging())
+  eq(ed:GetText(), "- [ ] two [x](note:Raid Plan)\n- three\n- one\n\npara\n\n1. a\n2. b", "the item moves to where it's dropped")
+  ok(E.dirty, "which is a change to save")
+  ok(not preview._text:find("|cffffd100", 1, true), "and the preview shows it, with nothing marked")
+  eq(preview._text:match('<a href="mdngrip:3">.-</a><a href="mdnitem:3">(.-)</a>'):match("one"), "one")
+  ctrl("Z")
+  eq(ed:GetText():match("[^\n]+"), "- one", "Undo takes the move back")
+  MOCK.Tick(0.5)
+
+  -- onto another item's handle, box, or link
+  drag(preview, "mdngrip:2", { "mdnitem:2", "mdngrip:1" })
+  eq(ed:GetText():match("[^\n]+"), "- [ ] two [x](note:Raid Plan)", "onto a handle too")
+  ctrl("Z")
+  MOCK.Tick(0.5)
+  drag(preview, "mdngrip:3", { "mdntask:1" })
+  eq(ed:GetText():match("^[^\n]+\n([^\n]+)"), "- three", "or onto a task's box")
+  ok(not ed:GetText():find("[x] two", 1, true), "which the drop doesn't check")
+  ctrl("Z")
+  MOCK.Tick(0.5)
+  drag(preview, "mdngrip:3", { "mdnin:2:note:Raid Plan" })
+  eq(ed:GetText():match("^[^\n]+\n([^\n]+)"), "- three", "or onto a link in an item")
+  ctrl("Z")
+  MOCK.Tick(0.5)
+  local before = ed:GetText()
+  drag(preview, "mdntask:1", { "mdnitem:3" })
+  eq(ed:GetText(), before, "a box is clicked, not dragged by")
+  drag(preview, "mdnitem:1", { "mdnitem:3" })
+  eq(ed:GetText(), before, "and neither is an item's text")
+
+  -- what isn't a drag, or is one that goes nowhere
+  MOCK.mouseOver, MOCK.cursorPos = preview, { 100, 100 }
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdntask:1", "")
+  MOCK.Tick()
+  MOCK.buttons = { LeftButton = true }
+  MOCK.Tick()
+  MOCK.buttons = nil
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdntask:1", "")
+  MOCK.Tick()
+  eq(ed:GetText(), (before:gsub("%[ %]", "[x]")), "a press and release in one place is a click: the box is checked")
+  ctrl("Z")
+  MOCK.Tick(0.5)
+  MOCK.FireScript(preview, "OnHyperlinkLeave", "mdntask:1", "")
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdnitem:1", "")
+  MOCK.FireScript(preview, "OnHyperlinkClick", "mdngrip:1", "")
+  eq(ed:GetText(), before, "a click on an item's marker or text does nothing")
+  drag(preview, "mdngrip:1", { "mdnitem:4" })
+  eq(ed:GetText(), before, "an item isn't moved to another list")
+  drag(preview, "mdngrip:1", { "mdnitem:3" }, function() MOCK.mouseOver = nil end)
+  eq(ed:GetText(), before, "let go off the note, it stays where it was")
+  drag(preview, "mdngrip:1", { "mdnitem:3" }, function() MOCK.buttons.RightButton = true; MOCK.Tick() end)
+  eq(ed:GetText(), before, "a right click calls it off")
+  ok(not R:IsDragging())
+  ok(preview._text:match('<a href="mdnitem:1">(.-)</a>'):find("one", 1, true) and not preview._text:find("|cffffd100", 1, true),
+    "and the preview shows the item back where it was")
+  -- the item that changed places with it is now under the cursor: that doesn't send it back
+  drag(preview, "mdngrip:1", { "mdnitem:2" }, function()
+    MOCK.FireScript(preview, "OnHyperlinkEnter", "mdnitem:1", "")
+    MOCK.Tick()
+    ok(preview._text:find('<a href="mdngrip:2">' .. GRIP, 1, true), "the item stays put until the cursor turns back")
+    MOCK.cursorPos = { 100, 70 }
+    MOCK.Tick()
+    MOCK.FireScript(preview, "OnHyperlinkEnter", "mdnitem:1", "")
+    MOCK.Tick()
+    ok(preview._text:find('<a href="mdngrip:1">' .. GRIP, 1, true), "and then it goes back")
+  end)
+  eq(ed:GetText(), before, "dropped where it started, nothing changes")
+  ok(not R:IsDragging())
+  MOCK.FireScript(preview, "OnHyperlinkLeave", "mdnitem:1", "")
+  -- the cursor on a marker with the button already down isn't a press on it
+  MOCK.mouseOver, MOCK.cursorPos = preview, { 100, 100 }
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdnitem:1", "")
+  MOCK.buttons = { LeftButton = true }
+  MOCK.Tick()
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdngrip:1", "")
+  MOCK.Tick()
+  MOCK.cursorPos = { 100, 60 }
+  MOCK.Tick()
+  ok(not R:IsDragging(), "the button was down before the cursor came onto the handle")
+  MOCK.buttons = nil
+  MOCK.FireScript(preview, "OnHyperlinkLeave", "mdngrip:1", "")
+  MOCK.Tick()
+
+  -- a frame that says nothing while the button is down says where the cursor is once it's up
+  drag(preview, "mdngrip:1", {})
+  ok(R:IsDragging(preview), "let go on no item it knows of, the drag waits a moment")
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdnitem:2", "")
+  eq(ed:GetText():match("^[^\n]+\n([^\n]+)"), "- one", "and drops on the item the frame then says the cursor is on")
+  ok(not R:IsDragging())
+  ctrl("Z")
+  MOCK.Tick(0.5)
+  drag(preview, "mdngrip:1", {})
+  MOCK.Tick(0.5)
+  ok(not R:IsDragging(), "if it says nothing, the drag is called off")
+  MOCK.FireScript(preview, "OnHyperlinkEnter", "mdnitem:2", "")
+  eq(ed:GetText(), before)
+  MOCK.FireScript(preview, "OnHyperlinkLeave", "mdnitem:2", "")
+  E:Save()
+
+  -- pinned, a drag saves the note, and the editor's text follows
+  local f = V:Open(note.id)
+  MOCK.FireAll("OnSizeChanged", 300, 200)
+  MOCK.Tick()
+  local html = f.html
+  local window
+  f.StartMoving = function() window = true end
+  drag(html, "mdngrip:3", { "mdnitem:1" }, function() MOCK.FireScript(html, "OnDragStart") end)
+  ok(not window, "the window isn't moved by a drag of an item")
+  eq(note.text:match("[^\n]+"), "- three", "a drag in the pinned note saves it")
+  eq(ed:GetText(), note.text, "and the editor has the same text")
+  ok(not E.dirty)
+  MOCK.FireScript(html, "OnDragStart")
+  ok(window, "a drag of anything else moves the window, as before")
+  f.StartMoving = nil
+  -- with unsaved changes in the editor, the note is left alone
+  ed.editBox:SetCursorPosition(0)
+  MOCK.Type(ed.editBox, "# Today\n")
+  local saved = note.text
+  drag(html, "mdngrip:1", { "mdnitem:3" })
+  eq(note.text, saved, "the editor's unsaved changes come first")
+  ok(MOCK.printed[#MOCK.printed]:find("aren't saved", 1, true), "and it says so")
+  E:Save()
+  MOCK.Tick()
+  drag(html, "mdngrip:1", { "mdnitem:3" })
+  ok(note.text:find("^# Today\n%- one\n"), "saved, the item moves")
+
+  -- locked, the items stay where they are
+  click(f.lockButton)
+  saved = note.text
+  drag(html, "mdngrip:1", { "mdnitem:3" })
+  eq(note.text, saved, "a locked note's items aren't dragged")
+  eq(grips(html), 0, "and it shows no grip")
+  MOCK.FireScript(html, "OnHyperlinkLeave", "mdnitem:3", "")
+  click(f.lockButton)
+
+  -- the news has lists, and nothing to drag
+  ns.News:Show()
+  local news = MarkdownNotepadNews.html
+  ok(news._text:find("<br />", 1, true) and not news._text:find("mdngrip", 1, true) and not news._text:find("mdnitem", 1, true),
+    "a frame that keeps no text has no items to drag")
+  ns.News:Hide()
+
+  MOCK.mouseOver, MOCK.cursorPos = nil, nil
+  V:Close(note.id)
+  ns.charDB.viewers[note.id] = nil
+  Notes:Delete(note.id)
+  E:LoadNote(Notes:FindByTitle("Raid Plan").id)
+end)
+
 T.test("the footer and the news", function()
   local footer = buttons(E.footer)
   local function url(label)

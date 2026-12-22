@@ -481,7 +481,8 @@ function IsControlKeyDown() return MOCK.keys.ctrl or false end
 function IsShiftKeyDown() return MOCK.keys.shift or false end
 function IsAltKeyDown() return MOCK.keys.alt or false end
 function IsModifiedClick() return MOCK.keys.shift or false end
-function IsMouseButtonDown() return false end
+-- MOCK.buttons is the mouse buttons held down, by name
+function IsMouseButtonDown(button) return MOCK.buttons and MOCK.buttons[button or "LeftButton"] or false end
 -- MOCK.cursorPos is { x, y } on screen; without it the cursor is off every frame
 function GetCursorPosition()
   if MOCK.cursorPos then return MOCK.cursorPos[1], MOCK.cursorPos[2] end
