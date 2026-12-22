@@ -200,7 +200,9 @@ function Reorder.Move(text, from, to, keepBreaks)
   end
 
   local entries, items, lists = Parse(Render(tagged, keepBreaks), tag)
-  local item, target = items and items[from], items and items[to]
+  if not (entries and items and lists) then return end
+  local shownBefore = entries -- not nil, for the function below that reads it
+  local item, target = items[from], items[to]
   if not (item and target) then return end
   for n, other in ipairs(items) do other.n = n end
 
@@ -287,7 +289,7 @@ function Reorder.Move(text, from, to, keepBreaks)
   -- what the library should show: what it showed, with each item's marks in the new order
   local expected = {}
   local function Take(first, last)
-    for i = first, last do expected[#expected + 1] = entries[i] end
+    for i = first, last do expected[#expected + 1] = shownBefore[i] end
   end
   Take(1, siblings[1].entry - 1)
   for place, i in ipairs(order) do
