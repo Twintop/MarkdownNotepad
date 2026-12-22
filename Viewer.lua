@@ -183,7 +183,8 @@ local function CreateWindow()
   -- dragging the text moves the window too, unless it's a list item being dragged
   html:RegisterForDrag("LeftButton")
   html:SetScript("OnDragStart", function()
-    if not f.locked and not R:IsDragging(html) then f:StartMoving() end
+    -- (a press on an item's handle is a drag of the item, which may not have started yet)
+    if not f.locked and not html.mdnOverHandle and not R:IsDragging(html) then f:StartMoving() end
   end)
   html:SetScript("OnDragStop", function()
     f:StopMovingOrSizing()

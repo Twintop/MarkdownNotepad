@@ -611,6 +611,21 @@ T.test("moving a list item in the text", function()
   end
   eq(Move("- a\n- b\n\n1. c\n2. d", 1, 3, true), "- b\n- c\n\n1. a\n2. d", "with a blank line between the two as well")
   eq(Move("- a\n  - a1\n  1. a2\n- b", 2, 3, true), "- a\n  - a2\n  1. a1\n- b", "inside an item too")
+  eq(Move("- a\r\n- b\r\n- c", 3, 1, true), "- c\r\n- a\r\n- b", "lines that end in CR LF keep them")
+  -- A line that isn't read as the item it is doesn't stop the other lists' items moving. The
+  -- move is given the lists and items the note shows, as a drag gives them.
+  local function shape(s) return select(2, ns.Render.ToHTML(s, true, true)).shape end
+  for _, odd in ipairs({ "- - x", "* * x", "- 1. x", "1. 2. 3. x", "- ```\n  - x\n  ```", "-  \n  text", "12345678901. x" }) do
+    local note = "- a\n- b\n\npara\n\n" .. odd
+    local moved, _, now, result = Move(note, 1, 2, true, shape(note))
+    eq(moved, "- b\n- a\n\npara\n\n" .. odd, ("a list moves its items in a note with the line %q"):format(odd))
+    eq(now, 2)
+    eq(result, shape(moved), "and says what the note then shows")
+  end
+  eq(Move("- - x\n- b", 1, 3, true, shape("- - x\n- b")), nil, "the items of the list such a line is in stay put")
+  local crossed = "- - w1z\n- ```\n  - w5z"
+  eq(Move(crossed, 1, 2, true, shape(crossed)), nil, "one line too many and one too few don't make another item the one that moves")
+  eq(Move("- a\n- b", 1, 2, true, shape("- a\n- b\n- c")), nil, "a text that doesn't show what the note does is left alone")
   -- moves that aren't made
   eq(Move("- a\n- b\n\n> - c\n> - d", 1, 3, true), nil, "into a list in a quote")
   eq(Move("- a\n- b", 1, 1, true), nil, "onto itself")
@@ -693,6 +708,25 @@ T.test("dragging a list item", function()
   MOCK.Tick()
   eq(grips(preview), 0, "the cursor off the note puts it away")
   ok(preview._text:find('<a href="mdnin:2:note:Raid Plan">|cff3399ffx|r</a>', 1, true), "a link in an item is still a link, in its color")
+
+  -- what a note's text can't do to its items
+  local function shown(s) return (ns.Render.ToHTML(s, true, true)) end
+  local forged = shown("see [g](mdngrip:2) [i](mdnitem:2) [t](mdntask:1) [n](mdnin:2:x)\n\n- a [x](mdnitem:3)\n- [ ] b")
+  ok(forged:find('<a href="#mdngrip:2">', 1, true) and forged:find('<a href="#mdnitem:2">', 1, true)
+    and forged:find('<a href="#mdntask:1">', 1, true) and forged:find('<a href="#mdnin:2:x">', 1, true),
+    "a link written like a handle's, an item's, or a box's goes nowhere")
+  ok(forged:find('<a href="mdnin:1:#mdnitem:3">', 1, true), "in an item too")
+  eq(select(2, ns.Render.ToHTML("[t](mdntask:1)\n\n- [ ] b", true, true)).tasks, 1, "and isn't counted as a box")
+  local game = shown("- |cffff8000|Hitem:19019::::|h[Thunderfury]|h|r text\n- b")
+  ok(game:find('|Hitem:19019::::|h[Thunderfury]|h', 1, true) and not game:find('<a href="mdnitem:1">[^<]*|Hitem'),
+    "a game link written out in an item isn't inside the item's link")
+  ok(game:find('<a href="mdnitem:1">[^<]*text</a>'), "and the text after it is the item's")
+  ok(shown("- a\n  - n\n\n  outer again\n- b"):find('<a href="mdnitem:1">%s*outer again</a>'),
+    "what comes after a list inside an item is that item's, not the last one of the list")
+  ok(shown("- [link](note:Raid Plan) x\n- b"):find('<a href="mdngrip:1">.-</a><a href="mdnitem:1">', 1),
+    "an item that starts with a link has its marker to hover")
+  local bold = select(1, ns.Render.ToHTML("- a **b** c\n- d", true, true, 1))
+  ok(not bold:match('<a href="mdnitem:1">(.-)</a>'):gsub("|r|cffffd100", ""):find("|r.", 1), "the drop color goes on after bold text in the item")
 
   -- in the preview, a drag changes the editor's text
   drag(preview, "mdngrip:1", { "mdnitem:1", "mdnitem:2", "mdnitem:3" }, function()
@@ -818,11 +852,42 @@ T.test("dragging a list item", function()
   ok(not E.dirty)
   MOCK.FireScript(html, "OnDragStart")
   ok(window, "a drag of anything else moves the window, as before")
+  -- a press on a handle, and the window's drag starting before the item's has
+  window = nil
+  MOCK.mouseOver, MOCK.cursorPos = html, { 100, 100 }
+  MOCK.FireScript(html, "OnHyperlinkEnter", "mdngrip:1", "")
+  MOCK.Tick()
+  MOCK.buttons = { LeftButton = true }
+  MOCK.FireScript(html, "OnDragStart")
+  ok(not window, "a press on a handle never moves the window")
+  MOCK.buttons = nil
+  MOCK.FireScript(html, "OnHyperlinkLeave", "mdngrip:1", "")
+  MOCK.Tick()
   f.StartMoving = nil
+  -- let go where the note is scrolled out of sight, or once its owner has shown another text
+  local saved = note.text
+  local scroll = html:GetParent()
+  local mouse = scroll._mouse
+  drag(html, "mdngrip:1", { "mdnitem:2" }, function() scroll._mouse = false end)
+  scroll._mouse = mouse
+  eq(note.text, saved, "let go off the part of the note its window shows, the item goes back")
+  drag(html, "mdngrip:1", { "mdnitem:2" }, function()
+    local working = R:GetText(html)
+    ok(working ~= saved)
+    R:SetMarkdown(html, working)
+    ok(not R:IsDragging(), "a text its owner gives the note ends the drag")
+    eq(R:GetText(html), working, "and is the text it shows, whatever it is")
+  end)
+  R:SetMarkdown(html, note.text)
+  drag(html, "mdngrip:1", { "mdnitem:2" }, function()
+    R:Relayout(html)
+    ok(not R:IsDragging() and R:GetText(html) == saved, "laid out again, the note shows what it did before the drag")
+  end)
+  eq(note.text, saved)
   -- with unsaved changes in the editor, the note is left alone
   ed.editBox:SetCursorPosition(0)
   MOCK.Type(ed.editBox, "# Today\n")
-  local saved = note.text
+  saved = note.text
   drag(html, "mdngrip:1", { "mdnitem:3" })
   eq(note.text, saved, "the editor's unsaved changes come first")
   ok(MOCK.printed[#MOCK.printed]:find("aren't saved", 1, true), "and it says so")

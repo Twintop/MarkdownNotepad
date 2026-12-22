@@ -12,6 +12,12 @@
 --      before with that item, and all that's in it, at its new place, and nothing else changed.
 -- So a text the move would change in any other way (a paragraph that would join another item,
 -- a list that would split) is left as it is.
+--
+-- A line a tag would change the meaning of gets none ("- - x" is two items, "- ```" starts a
+-- code block), and neither does an item this file doesn't read as one. Those items show no
+-- tag: they, and the others of their list, stay where they are. The caller gives the lists and
+-- items the note shows (Reorder.Shape), and a text whose tagged copy doesn't show the same is
+-- left alone too.
 
 local _, ns = ...
 local Reorder = {}
@@ -22,15 +28,25 @@ local MARKS = "[" .. LI .. LIST_OPEN .. LIST_CLOSE .. "]"
 Reorder.ITEM_MARK = LI
 Reorder.MARKS = MARKS
 
+-- what a renderer's config needs for its lists and items to be marked
+function Reorder.MarkConfig(config)
+  return {
+    li = LI,
+    ul = (config.ul or "") .. LIST_OPEN,
+    ol = (config.ol or "") .. LIST_OPEN,
+    ["/ul"] = LIST_CLOSE .. (config["/ul"] or ""),
+    ["/ol"] = LIST_CLOSE .. (config["/ol"] or ""),
+  }
+end
+
+-- the lists and items in HTML a renderer with those marks made: its marks, in order
+function Reorder.Shape(html)
+  return (html:gsub("[^" .. LI .. LIST_OPEN .. LIST_CLOSE .. "]+", ""))
+end
+
 local lib = ns.LSHM
 local config = lib and lib.config or {}
-local prober = lib and lib:New({
-  li = LI,
-  ul = (config.ul or "") .. LIST_OPEN,
-  ol = (config.ol or "") .. LIST_OPEN,
-  ["/ul"] = LIST_CLOSE .. (config["/ul"] or ""),
-  ["/ol"] = LIST_CLOSE .. (config["/ol"] or ""),
-})
+local prober = lib and lib:New(Reorder.MarkConfig(config))
 local KEEP_BREAKS = { hard_breaks = true }
 
 local function plain(s) return (s:gsub("%p", "%%%0")) end
@@ -133,8 +149,8 @@ end
 
 -- The rendered text as its marks, in order, each with what follows it; and its lists and items.
 -- An item's own piece is kept without its marker (a number stays where it is in the list when
--- the item moves), and names the line it's written on, by the tag it starts with. Nil if the
--- marks don't nest, or an item has no tag: it's on a line that wasn't taken for one.
+-- the item moves), and names the line it's written on, by the tag it starts with: an item
+-- with no tag has no line. Nil if the marks don't nest.
 local function Parse(html, tag)
   local spacing = Spacing()
   local ensp = prober.config.ensp or ""
@@ -155,10 +171,8 @@ local function Parse(html, tag)
     else
       if not list then return end
       local _, stop = piece:find(ensp, 1, true)
-      if not stop then return end
-      piece = piece:sub(stop + 1)
-      local line = tonumber(piece:match("^" .. tag .. "(%d+)Q"))
-      if not line then return end
+      if stop then piece = piece:sub(stop + 1) end
+      local line = stop and tonumber(piece:match("^" .. tag .. "(%d+)Q")) or nil
       local item = { entry = #entries, list = list, line = line }
       list.items[#list.items + 1] = item
       items[#items + 1] = item
@@ -183,24 +197,45 @@ end
 -- inside one of those stands for the one it's in. A list that starts where another ends, with
 -- no more than blank lines between them (bullets, then numbers), is one list here, as it is to
 -- the eye: an item goes from one to the other, and takes the marker of the place it goes to.
--- Also returns how many items the text shows, and which of them the moved one now is. Nil if
--- the move can't be made: the two aren't in one list, or the library doesn't show the changed
--- text as the same items in their new order.
-function Reorder.Move(text, from, to, keepBreaks)
+-- Also returns how many items the text shows, which of them the moved one now is, and the
+-- shape of what the changed text should show. Nil if the move can't be made: the two aren't in
+-- one list, the text doesn't show the lists and items of `shape` (if that's given), or the
+-- library doesn't show the changed text as the same items in their new order.
+-- The text the last move made, with its tagged copy and what the library showed for it: a
+-- drag moves an item on from where the move before put it, and needn't ask again.
+local last
+
+local function Move(text, from, to, keepBreaks, shape)
   if not prober or from == to then return end
   local lines = Lines(text)
+  keepBreaks = keepBreaks and true or false
 
-  -- a copy with a tag after the marker of every line that could start an item
-  local tag = "MDNQ"
-  while text:find(tag, 1, true) do tag = tag .. "Z" end
-  local tagged = {}
-  for i, line in ipairs(lines) do
-    local before, marker, gap, rest = SplitItem(line)
-    tagged[i] = before and (before .. marker .. gap .. tag .. i .. "Q " .. rest) or line
+  -- A copy with a tag after the marker of every line that could start an item. A tag names
+  -- the line it was first put on: `where` is the line it's on now.
+  local tag, tagged, probe, where
+  if last and last.text == text and last.breaks == keepBreaks then
+    tag, tagged, probe, where = last.tag, last.tagged, last.probe, {}
+    for i, line in ipairs(tagged) do
+      local name = tonumber(line:match(tag .. "(%d+)Q"))
+      if name then where[name] = i end
+    end
+  else
+    tag, tagged = "MDNQ", {}
+    while text:find(tag, 1, true) do tag = tag .. "Z" end
+    for i, line in ipairs(lines) do
+      local before, marker, gap, rest = SplitItem(line)
+      local tags = rest ~= nil and not (SplitItem(rest) or rest:find("^```") or rest:find("^~~~"))
+      tagged[i] = tags and (before .. marker .. gap .. tag .. i .. "Q " .. rest) or line
+    end
+    probe = Render(tagged, keepBreaks)
   end
 
-  local entries, items, lists = Parse(Render(tagged, keepBreaks), tag)
+  if shape and Reorder.Shape(probe) ~= shape then return end
+  local entries, items, lists = Parse(probe, tag)
   if not (entries and items and lists) then return end
+  if where then
+    for _, other in ipairs(items) do other.line = other.line and where[other.line] end
+  end
   local shownBefore = entries -- not nil, for the function below that reads it
   local item, target = items[from], items[to]
   if not (item and target) then return end
@@ -210,6 +245,7 @@ function Reorder.Move(text, from, to, keepBreaks)
   local function Joined(a, b)
     if a.owner ~= b.owner or b.open ~= a.close + 1 or not (a.items[1] and b.items[1]) then return false end
     local first = b.items[1].line
+    if not (first and a.items[1].line and a.items[#a.items].line) then return false end
     local before = lines[a.items[1].line]:match("^[%s>]*")
     if lines[first]:match("^[%s>]*") ~= before then return false end -- as far in, in the same quote
     for i = ItemEnd(lines, a.items[#a.items].line, first - 1) + 1, first - 1 do
@@ -246,7 +282,7 @@ function Reorder.Move(text, from, to, keepBreaks)
     order[i] = i
     if sibling == item then a = i end
     if sibling == target then t = i end
-    if i > 1 and sibling.line <= siblings[i - 1].line then return end
+    if not sibling.line or (i > 1 and sibling.line <= siblings[i - 1].line) then return end
   end
   table.insert(order, t, table.remove(order, a))
 
@@ -256,7 +292,9 @@ function Reorder.Move(text, from, to, keepBreaks)
   local limit, after = #lines, #items + 1 -- `after`: the first item shown after the list
   for n, other in ipairs(items) do
     if other.entry > chain[#chain].close then
-      limit, after = other.line - 1, n
+      -- (an item with no line: the list's last item goes on as far as it reads, and the move
+      -- is made only if that shows as it should)
+      limit, after = (other.line or #lines + 1) - 1, n
       break
     end
   end
@@ -302,7 +340,8 @@ function Reorder.Move(text, from, to, keepBreaks)
     end
   end
 
-  local shown = Parse(Render(Moved(tagged), keepBreaks), tag)
+  local result = Render(Moved(tagged), keepBreaks)
+  local shown = Parse(result, tag)
   if not shown or #shown ~= #expected then return end
   for i, entry in ipairs(expected) do
     if shown[i].mark ~= entry.mark or shown[i].piece ~= entry.piece then return end
@@ -316,5 +355,16 @@ function Reorder.Move(text, from, to, keepBreaks)
       now = now + (siblings[i + 1] and siblings[i + 1].n or after) - siblings[i].n
     end
   end
-  return table.concat(Moved(lines), "\n"), #items, now
+  local moved = table.concat(Moved(lines), "\n")
+  last = { text = moved, breaks = keepBreaks, tag = tag, tagged = Moved(tagged), probe = result }
+  return moved, #items, now, Reorder.Shape(result)
+end
+
+-- a text whose lines end in CR LF keeps them
+function Reorder.Move(text, from, to, keepBreaks, shape)
+  if not text:find("\r\n", 1, true) or text:gsub("\r\n", ""):find("\n", 1, true) then
+    return Move(text, from, to, keepBreaks, shape) -- none of its lines do, or not all of them
+  end
+  local moved, count, now, result = Move(text:gsub("\r\n", "\n"), from, to, keepBreaks, shape)
+  if moved then return moved:gsub("\n", "\r\n"), count, now, result end
 end

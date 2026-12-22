@@ -9,9 +9,13 @@ ns.Render = R
 -- A task's box is a link, so a click can check it. The library writes the same text for every
 -- box, so the link it writes holds the box's state (0 open, 1 done), and ToHTML numbers the
 -- links as they come: mdntask:1, mdntask:2, ...
+-- (The link the library is given starts with OWN, a character no note's text keeps: a link
+-- written in a note isn't taken for a box.)
 local TASK = "mdntask"
+local OWN = "\5"
 local TASK_LINK = '<a href="' .. TASK .. ':%d">'
-local TASK_PATTERN = '<a href="' .. TASK .. ':(%d)">'
+local TASK_OWN = '<a href="' .. OWN .. TASK .. ':%d">'
+local TASK_PATTERN = '<a href="' .. OWN .. TASK .. ':(%d)">'
 
 -- A list's items can be dragged to another place in the list (Reorder.lua moves them in the
 -- text). SimpleHTML tells only which link the cursor is on, never where anything is, so all of
@@ -20,9 +24,12 @@ local TASK_PATTERN = '<a href="' .. TASK .. ':(%d)">'
 --                  where a grip shows while the cursor is on the item
 --   mdnitem:3      its marker and text
 --   mdnin:3:LINK   a link in its text, which is still LINK to click
--- The library marks where each item starts (ITEM_MARK), and ToHTML makes the links.
+-- The library marks where each list and item starts (Reorder's marks), and ToHTML makes the
+-- links. A link written in a note that starts like one of these is made a link to nothing.
 local GRIP, ITEM, INSIDE = "mdngrip", "mdnitem", "mdnin"
-local ITEM_MARK, MARKS = ns.Reorder.ITEM_MARK, ns.Reorder.MARKS
+local ITEM_MARK = ns.Reorder.ITEM_MARK
+local LIST_OPEN, LIST_CLOSE = "\3", "\4"
+local NOT_TEXT = "[" .. ITEM_MARK .. LIST_OPEN .. LIST_CLOSE .. OWN .. "]" -- taken out of a note's text
 
 -- The handle: half as wide as the text is high, with the grip in it or nothing. It's there for
 -- every item, so the text doesn't shift when the grip shows.
@@ -34,13 +41,15 @@ local LINK_COLOR = "|cff3399ff"
 local TARGET_COLOR = "|cffffd100" -- the item a dragged one would go to
 
 -- LibSimpleHTMLMarkdown's defaults, with a bullet that reads better than *, boxes to click, and
--- each item's start marked
-local renderer = ns.LSHM and ns.LSHM:New({
-  list_marker = "|TInterface\\COMMON\\Indicator-Yellow.PNG:0|t",
-  li = ITEM_MARK,
-  task_open = TASK_LINK:format(0) .. (ns.LSHM.config.task_open or "[ ]") .. "</a>",
-  task_done = TASK_LINK:format(1) .. (ns.LSHM.config.task_done or "[x]") .. "</a>",
-})
+-- each list's and item's start marked
+local renderer
+if ns.LSHM then
+  local config = ns.Reorder.MarkConfig(ns.LSHM.config)
+  config.list_marker = "|TInterface\\COMMON\\Indicator-Yellow.PNG:0|t"
+  config.task_open = TASK_OWN:format(0) .. (ns.LSHM.config.task_open or "[ ]") .. "</a>"
+  config.task_done = TASK_OWN:format(1) .. (ns.LSHM.config.task_done or "[x]") .. "</a>"
+  renderer = ns.LSHM:New(config)
+end
 
 local fonts = {
   p  = CreateFont("MarkdownNotepadHTMLFont"),
@@ -84,14 +93,28 @@ end
 
 -- renders every frame again, after a setting changed
 function R:RenderAll()
-  for html, text in pairs(frames) do self:SetMarkdown(html, text) end
+  for html in pairs(frames) do
+    self:CancelDrag(html)
+    self:SetMarkdown(html, frames[html])
+  end
 end
 R:UpdateFonts()
 ns:On("LOGIN", function() R:UpdateFonts() end)
 
--- the library's HTML for text: each task's box a link to its state, and each item's start marked
+-- The library's HTML for text: each task's box a link to its state, and each list's and
+-- item's start marked. The last few are kept: a frame shows one text again and again as the
+-- cursor goes over its items, and a drag asks for the same ones more than once.
+local KEPT = 6
+local kept, keptAt = {}, 0
 local function LibraryHTML(text, keepBreaks)
-  return renderer:ToHTML(text:gsub(MARKS, ""), keepBreaks and KEEP_BREAKS or nil)
+  keepBreaks = keepBreaks and true or false
+  for _, entry in ipairs(kept) do
+    if entry.text == text and entry.breaks == keepBreaks then return entry.html end
+  end
+  local html = renderer:ToHTML(text:gsub(NOT_TEXT, ""), keepBreaks and KEEP_BREAKS or nil)
+  keptAt = keptAt % KEPT + 1
+  kept[keptAt] = { text = text, breaks = keepBreaks, html = html }
+  return html
 end
 
 -- where the tag or comment that starts at `at` ends
@@ -123,31 +146,62 @@ local BLOCKS = { p = true, h1 = true, h2 = true, h3 = true, img = true, hr = tru
 -- the item marks taken out. With `moves`, the items are made into links (see GRIP above), with
 -- the grip of item `grip` showing and the text of item `target` in the color of a place to
 -- drop. An item's links go on to the end of its block, which is as far as its first lines:
--- what's below a code block in it isn't.
+-- what's below a code block in it isn't. What comes after a list inside an item is the item's
+-- again.
 local function Decorate(raw, moves, target, grip)
   local out, n = {}, 0
   local info = { tasks = 0, items = 0, taskItem = {} }
   local item, link -- the item, and the kind of link, that the text being read is in
+  local marker -- whether what's read next is the item's marker, which may be no more than an icon
+  local owners, depth = {}, 0 -- the item each open list is in, or false
   local function put(s) n = n + 1; out[n] = s end
+
+  -- a piece of an item's text, as a link to the item
+  local function putItemText(piece)
+    -- (a hyperlink's start or end that's left in it would be the link's own)
+    local seen = marker or Visible(piece)
+    marker = nil
+    if not seen or piece:gsub("||", ""):find("|[Hh]") then return put(piece) end
+    put(('<a href="%s:%d">'):format(ITEM, item))
+    -- in the drop color, which goes on after a color in the text ends
+    put(item == target and (TARGET_COLOR .. piece:gsub("|r", "|r" .. TARGET_COLOR) .. "|r") or piece)
+    put("</a>")
+  end
 
   local pos = 1
   while true do
-    local at = raw:find("[<" .. ITEM_MARK .. "]", pos)
+    local at = raw:find("[<" .. ITEM_MARK .. LIST_OPEN .. LIST_CLOSE .. "]", pos)
     local run = raw:sub(pos, (at or #raw + 1) - 1)
     if run ~= "" then
-      if moves and item and not link and Visible(run) then
-        put(('<a href="%s:%d">'):format(ITEM, item))
-        put(item == target and (TARGET_COLOR .. run .. "|r") or run)
-        put("</a>")
+      if moves and item and not link then
+        -- a game link written out in the text stays a link of its own, outside the item's
+        local from = 1
+        while true do
+          local start, stop = run:find("|H.-|h.-|h", from)
+          if start ~= from then putItemText(run:sub(from, (start or #run + 1) - 1)) end
+          if not start then break end
+          put(run:sub(start, stop))
+          from = stop + 1
+          if from > #run then break end
+        end
       else
         put(run)
       end
     end
     if not at then break end
 
-    if raw:sub(at, at) == ITEM_MARK then
+    local mark = raw:sub(at, at)
+    if mark == LIST_OPEN then
+      depth = depth + 1
+      owners[depth] = item or false
+      pos = at + 1
+    elseif mark == LIST_CLOSE then
+      item = owners[depth] or nil
+      depth = math.max(depth - 1, 0)
+      pos = at + 1
+    elseif mark == ITEM_MARK then
       info.items = info.items + 1
-      item = info.items
+      item, marker = info.items, true
       if moves then put(('<a href="%s:%d">%s</a>'):format(GRIP, item, item == grip and GRIP_ICON or GRIP_SPACE)) end
       pos = at + 1
     else
@@ -164,12 +218,17 @@ local function Decorate(raw, moves, target, grip)
         if not href then
           put(tag)
           link = "other"
-        elseif href:find("^" .. TASK .. ":%d$") then
+        elseif href:find("^" .. OWN .. TASK .. ":%d$") then
           info.tasks = info.tasks + 1
           info.taskItem[info.tasks] = item
           put(TASK_LINK:format(info.tasks))
           link = "task"
         else
+          -- a note's own link that reads as a box's or an item's goes nowhere
+          if href:find("^" .. TASK .. ":") or href:find("^" .. GRIP .. ":") or href:find("^" .. ITEM .. ":")
+            or href:find("^" .. INSIDE .. ":") then
+            href = "#" .. href
+          end
           if moves and item then href = INSIDE .. ":" .. item .. ":" .. href end
           put('<a href="' .. href .. '">' .. LINK_COLOR)
           link = "colored"
@@ -187,7 +246,12 @@ end
 -- box is in): the library's, or the text as plain paragraphs without it. keepBreaks shows
 -- every line break in the text; moves, target, and grip are Decorate's.
 function R.ToHTML(text, keepBreaks, moves, target, grip)
-  if renderer then return Decorate(LibraryHTML(text, keepBreaks), moves, target, grip) end
+  if renderer then
+    local raw = LibraryHTML(text, keepBreaks)
+    local html, info = Decorate(raw, moves, target, grip)
+    info.shape = ns.Reorder.Shape(raw)
+    return html, info
+  end
   local escaped = text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub("|", "||"):gsub("\n", "<br/>")
   return "<html><body><p>" .. escaped .. "</p></body></html>", { tasks = 0, items = 0, taskItem = {} }
 end
@@ -210,7 +274,7 @@ end
 -- text at an unchanged width and settings isn't laid out again.
 function R:SetMarkdown(html, text)
   text = text or ""
-  if self:IsDragging(html) and not self.showingDrag then text = self.DragInterrupted(text) end
+  if self:IsDragging(html) and not self.showingDrag then self.DragInterrupted() end
   frames[html] = text
   local width, size, breaks = html:GetWidth(), FontSize(), KeepBreaks(html)
   -- in another text the items aren't the same ones: the cursor isn't on a handle, and no grip
@@ -224,13 +288,14 @@ function R:SetMarkdown(html, text)
   html.mdnText, html.mdnWidth, html.mdnSize, html.mdnBreaks = text, width, size, breaks
   html.mdnMoves, html.mdnShownTarget, html.mdnShownGrip = moves, target, grip
   local source, info = R.ToHTML(text, breaks, moves, target, grip)
-  html.mdnTasks, html.mdnItems, html.mdnTaskItem = info.tasks, info.items, info.taskItem
+  html.mdnTasks, html.mdnItems, html.mdnTaskItem, html.mdnShape = info.tasks, info.items, info.taskItem, info.shape
   html:SetText(source)
   html:SetHeight(math.max(html:GetContentHeight() or 0, 1))
 end
 
 -- lays html out again at its current width
 function R:Relayout(html)
+  self:CancelDrag(html)
   html.mdnWidth = nil
   self:SetMarkdown(html, frames[html] or "")
 end
@@ -332,7 +397,7 @@ end
 -- has heard of no item waits a moment for one, and moves the item there. A press and release
 -- in one place is a click, not a drag.
 
-local DRAG_DISTANCE = 8 -- how far the cursor goes, in pixels, before a press is a drag
+local DRAG_DISTANCE = 8 -- how far the cursor goes, at the interface's scale, before a press is a drag
 local TURN_DISTANCE = 6 -- and how far back, before the item it's dragging turns back
 local DROP_WAIT = 0.25  -- how long a drag that has heard of no item waits for one, in seconds
 
@@ -346,6 +411,25 @@ watcher:Hide()
 
 function R:IsDragging(html)
   return drag ~= nil and (html == nil or drag.html == html)
+end
+
+-- where the cursor is, at the interface's scale
+local function Cursor()
+  local x, y = GetCursorPosition()
+  local scale = UIParent:GetEffectiveScale()
+  return x / scale, y / scale
+end
+
+-- Whether the cursor is on html where it shows: a note longer than its window is on in a scroll
+-- frame, which shows a part of it.
+local function Over(html)
+  if not (html:IsVisible() and html:IsMouseOver()) then return false end
+  local parent = html:GetParent()
+  while parent do
+    if parent.GetObjectType and parent:GetObjectType() == "ScrollFrame" and not parent:IsMouseOver() then return false end
+    parent = parent.GetParent and parent:GetParent()
+  end
+  return true
 end
 
 local function ShowLabel()
@@ -391,16 +475,19 @@ local function Drop()
   if not kept then R:SetMarkdown(html, original) end
 end
 
--- SetMarkdown is giving the drag's frame a text of its owner's: the drag is over. The text
--- the drag was showing isn't the owner's, which gets its own back.
-function R.DragInterrupted(text)
-  local _, shown, original = EndDrag()
-  return text == shown and original or text
+-- SetMarkdown is giving the drag's frame a text of its owner's: the drag is over
+function R.DragInterrupted()
+  EndDrag()
+end
+
+-- calls off a drag in html, which shows what it did before
+function R:CancelDrag(html)
+  if drag and drag.html == html then CancelDrag() end
 end
 
 local function DragMoved()
   if not drag.moved then
-    local x, y = GetCursorPosition()
+    local x, y = Cursor()
     if math.abs(x - drag.x) + math.abs(y - drag.y) >= DRAG_DISTANCE then
       drag.moved = true
       ShowLabel()
@@ -421,7 +508,7 @@ local function DragEntered(html, item)
   if not (drag and drag.html == html and item) then return end
   drag.heard = true
   if item ~= drag.item and DragMoved() then
-    local _, y = GetCursorPosition()
+    local _, y = Cursor()
     local direction = item > drag.item and "down" or "up"
     local turned = true
     if drag.direction and direction ~= drag.direction then
@@ -432,8 +519,8 @@ local function DragEntered(html, item)
       -- the item, in the place of the one the cursor is on; shown as notes are, it has as
       -- many items too
       local breaks = KeepBreaks(html)
-      local text, count, now = ns.Reorder.Move(drag.text, drag.item, item, breaks)
-      if text and count == html.mdnItems and select(2, R.ToHTML(text, breaks, true)).items == count then
+      local text, _, now, shape = ns.Reorder.Move(drag.text, drag.item, item, breaks, html.mdnShape)
+      if text and select(2, R.ToHTML(text, breaks, true)).shape == shape then
         drag.text, drag.item, drag.direction, drag.reach = text, now, direction, y
         ShowDrag()
       end
@@ -444,21 +531,20 @@ end
 
 local function UpdateDrag(down)
   local html = drag.html
-  if not html:IsVisible() or IsMouseButtonDown("RightButton") then return CancelDrag() end
+  if not html:IsVisible() or html.mdnTasksOnly or IsMouseButtonDown("RightButton") then return CancelDrag() end
   if drag.released then
     if GetTime() - drag.released > DROP_WAIT then CancelDrag() end
     return
   end
-  local x, y = GetCursorPosition()
+  local x, y = Cursor()
   DragMoved()
   if drag.direction then drag.reach = Reach(y) end
   if label and label:IsShown() then
-    local scale = UIParent:GetEffectiveScale()
     label:ClearAllPoints()
-    label:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x / scale + 16, y / scale - 28)
+    label:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x + 16, y - 28)
   end
   if down then return end
-  if not drag.moved or not html:IsMouseOver() then return CancelDrag() end
+  if not drag.moved or not Over(html) then return CancelDrag() end
   if drag.heard then return Drop() end
   drag.released = GetTime()
 end
@@ -479,12 +565,12 @@ watcher:SetScript("OnUpdate", function(self)
     UpdateDrag(down)
   else
     local html = self.html
-    if not (html and html:IsVisible() and html:IsMouseOver()) or html.mdnTasksOnly then
+    if not (html and Over(html)) or html.mdnTasksOnly then
       if html then HideGrip(html) end
       self.html = nil
       self:Hide()
     elseif down and not self.wasDown and html.mdnOverHandle and (not html.mdnCanMove or html.mdnCanMove()) then
-      local x, y = GetCursorPosition()
+      local x, y = Cursor()
       local text = frames[html] or ""
       drag = { html = html, original = text, text = text, item = html.mdnOverHandle, x = x, y = y }
     end
