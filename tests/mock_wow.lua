@@ -144,7 +144,11 @@ function R:SetAlpha(a) self._alpha = a end
 function R:GetAlpha() return self._alpha end
 -- MOCK.mouseOver is the frame under the mouse. A frame that doesn't take the mouse isn't counted,
 -- the worst the real IsMouseOver might do; MOCK.cursorPos still puts the cursor over it.
-function R:IsMouseOver() return MOCK.mouseOver == self and self._mouse ~= false end
+function R:IsMouseOver()
+  local over = MOCK.mouseOver
+  while over and over ~= self do over = over.GetParent and over:GetParent() end
+  return over == self and self._mouse ~= false
+end
 function R:GetObjectType() return self._kind end
 
 function F:SetScript(script, handler) self._scripts[script] = handler end
@@ -481,7 +485,8 @@ function IsControlKeyDown() return MOCK.keys.ctrl or false end
 function IsShiftKeyDown() return MOCK.keys.shift or false end
 function IsAltKeyDown() return MOCK.keys.alt or false end
 function IsModifiedClick() return MOCK.keys.shift or false end
-function IsMouseButtonDown() return false end
+-- MOCK.buttons is the mouse buttons held down, by name
+function IsMouseButtonDown(button) return MOCK.buttons and MOCK.buttons[button or "LeftButton"] or false end
 -- MOCK.cursorPos is { x, y } on screen; without it the cursor is off every frame
 function GetCursorPosition()
   if MOCK.cursorPos then return MOCK.cursorPos[1], MOCK.cursorPos[2] end

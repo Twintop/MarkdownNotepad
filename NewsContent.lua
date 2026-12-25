@@ -7,6 +7,7 @@ ns.NewsContent = [====[
 ## Notes
 - **To-do lists you can check off**: click the box of a task (e.g. `- [ ] Buy flasks`) in the preview or in a pinned note to check it, and click it again to clear it. A click in the preview is a change like any other: Undo takes it back.
 - A **locked** pinned note takes clicks on its task boxes too, without holding Alt. Every other click still goes through it to the game.
+- **Lists you can reorder**: put the mouse over a list item, in the preview or in a pinned note, and a grip shows to its left. Drag the item by the grip, up or down its list: it moves as you go, with its other lines and the items inside it, and a numbered list stays in order. Bullets with numbers right after them are one list to drag in. Let go to leave it there, or right-click to put it back. A locked pinned note keeps its items where they are.
 
 ---
 

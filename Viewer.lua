@@ -162,11 +162,30 @@ local function CreateWindow()
     local text, old, at = R:ToggleTask(html, n)
     if not (note and text) then return end
     Notes:Save(id, note.title, text, note.scope)
-    ns.Editor:TaskToggled(id, old, text, at)
+    ns.Editor:PinnedChanged(id, old, text, at)
   end
-  -- dragging the text moves the window too
+  -- A list item dragged to another place in its list is put there, in the saved note, and in
+  -- the editor if it has the note. It can't follow if it has changes to the note that aren't
+  -- saved: its lines aren't the note's, and its next save would put the item back. So those
+  -- are saved first.
+  html.mdnCanMove = function()
+    if not ns.Editor:HasUnsavedText(f.noteId) then return true end
+    ns.Print(L["MoveItemUnsaved"])
+  end
+  html.mdnOnMove = function(text, shown)
+    local id = f.noteId
+    local note = Notes:Get(id)
+    if not note or note.text ~= shown or ns.Editor:HasUnsavedText(id) then return end
+    Notes:Save(id, note.title, text, note.scope)
+    ns.Editor:PinnedChanged(id, shown, text)
+    return true
+  end
+  -- dragging the text moves the window too, unless it's a list item being dragged
   html:RegisterForDrag("LeftButton")
-  html:SetScript("OnDragStart", function() if not f.locked then f:StartMoving() end end)
+  html:SetScript("OnDragStart", function()
+    -- (a press on an item's handle is a drag of the item, which may not have started yet)
+    if not f.locked and not html.mdnOverHandle and not R:IsDragging(html) then f:StartMoving() end
+  end)
   html:SetScript("OnDragStop", function()
     f:StopMovingOrSizing()
     SavePosition(f)
