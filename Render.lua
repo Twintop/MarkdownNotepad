@@ -101,19 +101,46 @@ end
 R:UpdateFonts()
 ns:On("LOGIN", function() R:UpdateFonts() end)
 
+-- What the library needs to give a table in text columns that line up in frame: the frame's
+-- font, width, scale, and link format (the library's :FrameSettings reads them), and a string
+-- that's the same for the same ones. Nothing for a text with no table in it, whose HTML is the
+-- same in any frame, or with a library that can't align tables.
+local function TableSettings(frame, text)
+  if not (frame and renderer and renderer.FrameSettings) then return nil, "" end
+  if not (text:find("|", 1, true) and text:find("-", 1, true)) then return nil, "" end
+  local settings = renderer:FrameSettings(frame)
+  local font = settings.table_font or {}
+  local key = {}
+  for i, value in ipairs({ font[1] or "", font[2] or "", font[3] or "", settings.table_width or "",
+                           settings.table_scale or "", settings.table_link_format or "" }) do
+    key[i] = tostring(value)
+  end
+  return settings, table.concat(key, "\0")
+end
+
 -- The library's HTML for text: each task's box a link to its state, and each list's and
--- item's start marked. The last few are kept: a frame shows one text again and again as the
--- cursor goes over its items, and a drag asks for the same ones more than once.
+-- item's start marked. In frame, its tables' columns are laid out for that frame; without one,
+-- the HTML is only read for its boxes and items, which are the same in any frame. The last few
+-- are kept: a frame shows one text again and again as the cursor goes over its items, and a
+-- drag asks for the same ones more than once.
 local KEPT = 6
 local kept, keptAt = {}, 0
-local function LibraryHTML(text, keepBreaks)
+local function LibraryHTML(text, keepBreaks, frame)
   keepBreaks = keepBreaks and true or false
+  local settings, tables = TableSettings(frame, text)
   for _, entry in ipairs(kept) do
-    if entry.text == text and entry.breaks == keepBreaks then return entry.html end
+    if entry.text == text and entry.breaks == keepBreaks and (not frame or entry.tables == tables) then
+      return entry.html
+    end
   end
-  local html = renderer:ToHTML(text:gsub(NOT_TEXT, ""), keepBreaks and KEEP_BREAKS or nil)
+  local options = keepBreaks and KEEP_BREAKS or nil
+  if settings then
+    settings.hard_breaks = keepBreaks or nil
+    options = settings
+  end
+  local html = renderer:ToHTML(text:gsub(NOT_TEXT, ""), options)
   keptAt = keptAt % KEPT + 1
-  kept[keptAt] = { text = text, breaks = keepBreaks, html = html }
+  kept[keptAt] = { text = text, breaks = keepBreaks, tables = tables, html = html }
   return html
 end
 
@@ -244,10 +271,11 @@ end
 
 -- The HTML for text, and what's in it (how many task boxes and list items, and the item each
 -- box is in): the library's, or the text as plain paragraphs without it. keepBreaks shows
--- every line break in the text; moves, target, and grip are Decorate's.
-function R.ToHTML(text, keepBreaks, moves, target, grip)
+-- every line break in the text; moves, target, and grip are Decorate's. frame is the SimpleHTML
+-- the HTML is shown in, which its tables are laid out for.
+function R.ToHTML(text, keepBreaks, moves, target, grip, frame)
   if renderer then
-    local raw = LibraryHTML(text, keepBreaks)
+    local raw = LibraryHTML(text, keepBreaks, frame)
     local html, info = Decorate(raw, moves, target, grip)
     info.shape = ns.Reorder.Shape(raw)
     return html, info
@@ -281,13 +309,14 @@ function R:SetMarkdown(html, text)
   -- shows, until the frame says again which item it's on
   if html.mdnText ~= text and not self.showingDrag then html.mdnOverHandle, html.mdnGrip = nil, nil end
   local moves, target, grip = html.mdnOnMove ~= nil, html.mdnTarget, html.mdnGrip
+  local _, tables = TableSettings(html, text) -- a table is laid out again if the frame's scale changes too
   if html.mdnText == text and html.mdnWidth == width and html.mdnSize == size and html.mdnBreaks == breaks
-    and html.mdnMoves == moves and html.mdnShownTarget == target and html.mdnShownGrip == grip then
+    and html.mdnTables == tables and html.mdnMoves == moves and html.mdnShownTarget == target and html.mdnShownGrip == grip then
     return
   end
   html.mdnText, html.mdnWidth, html.mdnSize, html.mdnBreaks = text, width, size, breaks
-  html.mdnMoves, html.mdnShownTarget, html.mdnShownGrip = moves, target, grip
-  local source, info = R.ToHTML(text, breaks, moves, target, grip)
+  html.mdnMoves, html.mdnShownTarget, html.mdnShownGrip, html.mdnTables = moves, target, grip, tables
+  local source, info = R.ToHTML(text, breaks, moves, target, grip, html)
   html.mdnTasks, html.mdnItems, html.mdnTaskItem, html.mdnShape = info.tasks, info.items, info.taskItem, info.shape
   html:SetText(source)
   html:SetHeight(math.max(html:GetContentHeight() or 0, 1))

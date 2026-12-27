@@ -457,6 +457,38 @@ T.test("notes keep their line breaks", function()
   ok(not news._text:find("<br", 1, true), "a frame that isn't a note's joins them")
 end)
 
+T.test("a table's columns are laid out for the frame", function()
+  local R, html = ns.Render, CreateFrame("SimpleHTML")
+  R:Setup(html, true)
+  local RULE = "WHITE8X8:1:"
+  local function aligned() return html._text:find(RULE, 1, true) ~= nil end
+  local doc = "| Shortcut | Does |\n| -------- | ---- |\n| Ctrl-S   | Save |\n| Ctrl-Z   | Undo |"
+  html:SetWidth(400)
+  R:SetMarkdown(html, doc)
+  ok(aligned(), "columns line up in a frame that's wide enough")
+  ok(not html._text:find("|||r", 1, true), "with no separators between the cells")
+  -- the same text is laid out again for another width, and comes back for the first
+  html:SetWidth(40)
+  R:SetMarkdown(html, doc)
+  ok(not aligned(), "a frame that's too narrow shows the cells between separators")
+  html:SetWidth(400)
+  R:SetMarkdown(html, doc)
+  ok(aligned(), "and wide again, the columns line up again")
+  -- and for another font size
+  local before = html._text
+  local size = ns.settings.renderFontSize
+  ns.settings.renderFontSize = (size or 13) + 6
+  R:UpdateFonts()
+  ok(aligned() and html._text ~= before, "a new font size lays the table out again")
+  ns.settings.renderFontSize = size
+  R:UpdateFonts()
+  eq(html._text, before, "and the old size gives the old layout")
+  -- a note with a table and a list keeps its boxes and items
+  R:SetMarkdown(html, "- [ ] one\n- [x] two\n\n" .. doc)
+  ok(aligned() and html.mdnTasks == 2, "boxes are counted in a note with a table")
+  eq(R:ToggleTask(html, 1), "- [x] one\n- [x] two\n\n" .. doc, "and can be checked")
+end)
+
 T.test("checking a task's box", function()
   if not ns.LSHM then return end
   local function lines(...) return table.concat({ ... }, "\n") end

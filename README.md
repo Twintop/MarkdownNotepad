@@ -13,6 +13,9 @@ Found a bug, or have an idea? [Open an issue](https://github.com/Twintop/Markdow
 - **A toolbar** that formats the selection or inserts at the cursor: headings, bold, italic,
   strikethrough, highlight, code, code blocks, lists, task lists, quotes, rules, tables, links,
   images, raid target and role icons, alerts, footnotes, definitions, and links to other notes.
+- **Tables in columns.** A table's cells line up in columns, in the preview and in pinned
+  notes, laid out for the window's width and the font size. A table too wide for its window
+  shows each row's cells with a separator between them.
 - **Line breaks as you typed them.** Each line break in a note shows in the preview and pinned
   notes, and a blank line is an empty line, so pasted plain text looks as it did. Turn off *Keep
   line breaks* in Settings for Markdown's own rule: lines join into one paragraph unless one ends

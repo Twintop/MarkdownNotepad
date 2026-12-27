@@ -3,7 +3,7 @@
 -- lua implementation of markdown originally from https://github.com/mpeterv/markdown
 
 local  MARKDOWN10 = "LibSimpleHTMLMarkdown-1.0"
-local  MARKDOWN10_MINOR = 5
+local  MARKDOWN10_MINOR = 6
 if not LibStub then error(MARKDOWN10 .. " requires LibStub.") end
 local  LibMarkdown = LibStub:NewLibrary(MARKDOWN10, MARKDOWN10_MINOR)
 if not LibMarkdown then return end
@@ -105,7 +105,17 @@ LibMarkdown.config = {
   ['/th'              ] = '|r',
   [ 'td'              ] = '',
   ['/td'              ] = '',
-  ['table_sep'        ] = '  |cff808080|||r  ',
+  ['table_sep'        ] = '  |cff808080|||r  ', -- between cells when the columns aren't aligned
+  -- A table's columns are aligned when the library can measure its text, which needs the font it's
+  -- shown in: a font object, a font object's name, or { file, size, flags }. :SetText() and
+  -- :FrameSettings() read these four from the frame. Without a font, or when the table is wider
+  -- than table_width, each row is its cells with table_sep between them.
+  ['table_font'       ] = false,
+  ['table_width'      ] = false, -- the frame's width; false for no limit
+  ['table_scale'      ] = false, -- the frame's effective scale; false for UIParent's
+  ['table_link_format'] = false, -- the frame's hyperlink format, if it adds to a link's text
+  ['table_gap'        ] = 16,    -- the space between aligned columns
+  ['table_rule'       ] = '110:110:110', -- the color of the line under the header row; false for none
   [ 'footnote_ref'    ] = '|cff00dddd[', -- around a footnote's number, in the text and in the notes
   ['/footnote_ref'    ] = ']|r',
   [ 'footnotes'       ] = '<hr />',      -- before the notes, at the end of the document
@@ -244,14 +254,15 @@ end
 -- array the section of the array between start and stop is returned.
 function LibMarkdown.splice(array, start, stop, replacement)
    if replacement then
-      local n = stop - start + 1
-      while n > 0 do
-         table.remove(array, start)
-         n = n - 1
+      -- move the lines after the range once, rather than once for each line removed
+      local size, shift = #array, #replacement - (stop - start + 1)
+      if shift < 0 then
+         for i = stop + 1, size do array[i + shift] = array[i] end
+         for i = size + shift + 1, size do array[i] = nil end
+      elseif shift > 0 then
+         for i = size, stop + 1, -1 do array[i + shift] = array[i] end
       end
-      for _,v in ipairs(replacement) do
-         table.insert(array, start, v)
-      end
+      for k, v in ipairs(replacement) do array[start + k - 1] = v end
       return array
    else
       local res = {}
@@ -260,6 +271,24 @@ function LibMarkdown.splice(array, start, stop, replacement)
       end
       return res
    end
+end
+
+-- Replacing a range of lines with one line moves every line after it, which is slow when a long
+-- document has many blocks. replace_range instead puts the line at the end of the range and
+-- marks the rest of it as removed, and compact_lines takes the marks out, once, at the end.
+LibMarkdown.removed_line = { type = "removed", line = "", text = "" }
+
+function LibMarkdown.replace_range(array, start, stop, info)
+   for i = start, stop - 1 do array[i] = LibMarkdown.removed_line end
+   array[stop] = info
+end
+
+function LibMarkdown.compact_lines(array)
+   local out = {}
+   for _, line in ipairs(array) do
+      if line ~= LibMarkdown.removed_line then out[#out + 1] = line end
+   end
+   return out
 end
 
 function LibMarkdown.strip_paragraph_tags(s)
@@ -287,21 +316,40 @@ end
 function LibMarkdown.tokenize_html(html)
    local tokens = {}
    local pos = 1
+   -- where s next is at or after from. Each search starts where the last one for s ended, so
+   -- text with many tags that never end is still read once.
+   local known = {}
+   local function next_at(s, from)
+      local at = known[s]
+      if at == false then return nil end
+      if not at or at < from then
+         at = html:find(s, from, true) or false
+         known[s] = at
+      end
+      return at or nil
+   end
    while true do
-      local start = LibMarkdown.find_first(html, {"<!%-%-", "<[a-z/!$]", "<%?"}, pos)
+      -- one search for a tag, a comment, or a <? ?>: a search for each kind reads to the end
+      -- of the text for a kind that isn't there, every time
+      local start = html:find("<[%a/!$%?]", pos)
       if not start then
          table.insert(tokens, {type="text", text=html:sub(pos)})
          break
       end
       if start ~= pos then table.insert(tokens, {type="text", text = html:sub(pos, start-1)}) end
 
-      local _, stop
+      local stop
       if html:match("^<!%-%-", start) then
-         _,stop = html:find("%-%->", start)
+         stop = next_at("-->", start)
+         stop = stop and stop + 2
       elseif html:match("^<%?", start) then
-         _,stop = html:find("?>", start)
+         stop = next_at("?>", start)
+         stop = stop and stop + 1
       else
-         _,stop = html:find("%b<>", start)
+         -- a tag ends at the next >, unless another < comes first
+         stop = next_at(">", start)
+         local open = stop and next_at("<", start + 1)
+         if open and open < stop then stop = nil end
       end
       if not stop then
          -- error("could not match html tag " .. html:sub(start,start+30))
@@ -419,12 +467,33 @@ end
 -- protect every part of the text that matches any of the patterns. the first
 -- matching pattern is protected first, etc.
 function LibMarkdown.protect_matches(self, text, patterns)
+   -- One pass over the text: each pattern's next match is searched for again only once the
+   -- pass has gone by it (a pattern that isn't in the text reads to its end), and the text is
+   -- put together once at the end.
+   local out, pos, found = {}, 1, {}
    while true do
-      local start, stop = LibMarkdown.find_first(text, patterns)
+      local start, stop
+      for i, pattern in ipairs(patterns) do
+         local match = found[i]
+         if match == nil or (match and match[1] < pos) then
+            local a, b = text:find(pattern, pos)
+            match = a and { a, b } or false
+            found[i] = match
+         end
+         if match and (not start or match[1] < start) then start, stop = match[1], match[2] end
+      end
       if not start then break end
-      text = self:protect_range(text, start, stop)
+      -- as protect_range: the match is kept whole, between the newlines it starts and ends with
+      local s = text:sub(start, stop)
+      local h = self:hash_func(s)
+      self.pd.blocks[h] = s
+      out[#out + 1] = text:sub(pos, start)
+      out[#out + 1] = h
+      pos = stop
    end
-   return text
+   if pos == 1 then return text end
+   out[#out + 1] = text:sub(pos)
+   return table.concat(out)
 end
 
 -- protects blocklevel tags in a run of text that has no code fences
@@ -888,6 +957,8 @@ function LibMarkdown.lists(self, array, sublist)
             local indent = string.rep(unit, depth + 1)
             local blocks = itemtext
             itemtext = blocks:gsub("</p>(%s*)<p>()", function(space, after)
+               -- an aligned table indents each of its rows itself
+               if self.grid_mark and blocks:find(self.grid_mark, after, true) == after then return nil end
                if blocks:find("^%s*<br />", after) or blocks:sub(after, after + #unit - 1) == unit then return nil end
                return "</p>" .. space .. "<p>" .. indent
             end)
@@ -904,11 +975,12 @@ function LibMarkdown.lists(self, array, sublist)
 
       local block_list = any_blanks(arr)
       local items = LibMarkdown.split_list_items(arr)
-      local out = ""
+      local out = {}
 
       for _, item in ipairs(items) do
-         out = out .. process_list_item(item, block_list) .. "\n"
+         out[#out + 1] = process_list_item(item, block_list) .. "\n"
       end
+      out = table.concat(out)
       -- a nested list starts on the line after its parent item's text
       if depth > 0 then out = self.config.br .. "\n" .. out end
 
@@ -930,11 +1002,11 @@ function LibMarkdown.lists(self, array, sublist)
    --
    -- a sublist can start with just (list_item) does not need a blank...
   --
-   local function find_list(array, sublist)
+   local function find_list(array, sublist, from)
       local function find_list_start(array, sublist)
-         if array[1].type == "list_item" then return 1 end
+         if from == 1 and array[1].type == "list_item" then return 1 end
          if sublist then
-            for i = 1,#array do
+            for i = from, #array do
                if array[i].type == "list_item" then return i end
             end
          else
@@ -942,7 +1014,7 @@ function LibMarkdown.lists(self, array, sublist)
             -- CommonMark, it can also start right after a paragraph line if it's a bullet list or
             -- starts at 1, so a line like "2. is the answer" stays part of its paragraph.
             local after = { blank = true, eob = true, header = true, ruler = true, raw = true }
-            for i = 1, #array-1 do
+            for i = from, #array-1 do
                local cur, nxt = array[i], array[i+1]
                if nxt.type == "list_item" and (after[cur.type] or (cur.type == "normal" and
                   (nxt.list_type == "bullet" or (nxt.list_type == "numeric" and nxt.number == "1")))) then
@@ -988,8 +1060,10 @@ function LibMarkdown.lists(self, array, sublist)
       return start, find_list_end(array, start)
    end
 
+   -- the search goes on from the last list found: nothing before it can become one
+   local from = 1
    while true do
-      local start, stop = find_list(array, sublist)
+      local start, stop = find_list(array, sublist, from)
       if not start then break end
       local lines = LibMarkdown.splice(array, start, stop)
       if LibMarkdown.plausible_list(LibMarkdown.split_list_items(lines)) then
@@ -999,12 +1073,15 @@ function LibMarkdown.lists(self, array, sublist)
             type = "raw",
             html = text
          }
-         array = LibMarkdown.splice(array, start, stop, {info})
+         LibMarkdown.replace_range(array, start, stop, info)
+         from = stop
       else
          -- not a list after all: its first line is text, and the search goes on after it
          array[start].type = "normal"
+         from = start
       end
    end
+   array = LibMarkdown.compact_lines(array)
 
    -- convert any remaining list items to normal
    for _,line in ipairs(array) do
@@ -1016,10 +1093,10 @@ end
 
 -- find and convert blockquote markers.
 function LibMarkdown.blockquotes(self, lines)
-   local function find_blockquote(lines)
+   local function find_blockquote(lines, from)
       local start
-      for i,line in ipairs(lines) do
-         if line.type == "blockquote" then
+      for i = from, #lines do
+         if lines[i].type == "blockquote" then
             start = i
             break
          end
@@ -1040,9 +1117,10 @@ function LibMarkdown.blockquotes(self, lines)
 
    local function process_blockquote(lines)
       -- the quote's lines are markdown of their own, one per line, so a "> " line can hold a
-      -- list or heading and consecutive lines join with a space
+      -- list or heading and consecutive lines join with a space. They're read as they are
+      -- outside a quote: nothing is escaped before the quote's blocks are known.
       local texts = {}
-      for i, line in ipairs(lines) do texts[i] = self:escape_special_chars(line.text) end
+      for i, line in ipairs(lines) do texts[i] = line.text end
       local depth = self.quote_depth or 0
 
       -- GitHub's alerts: a quote whose first line is [!NOTE], [!TIP], [!IMPORTANT], [!WARNING],
@@ -1052,8 +1130,10 @@ function LibMarkdown.blockquotes(self, lines)
       if title then table.remove(texts, 1) end
 
       self.quote_depth = depth + 1
+      local in_list = self.quote_in_list
+      self.quote_in_list = in_list or (self.list_depth or 0) > 0
       local bt = self:block_transform(table.concat(texts, "\n"))
-      self.quote_depth = depth
+      self.quote_depth, self.quote_in_list = depth, in_list
 
       -- the quote is one block: a heading in it is a line in the strong color, and its
       -- paragraphs are kept apart by an empty line
@@ -1072,39 +1152,73 @@ function LibMarkdown.blockquotes(self, lines)
          return bar .. text:gsub("<br%s*/>", "<br />" .. bar)
       end
 
-      if title then
-         local bar = self.config["admonition_" .. kind:lower() .. "_bar"] or self.config.blockquote_bar
-         return self.config.admonition .. barred(title .. self.config.br .. bt, bar) .. self.config["/admonition"]
+      local function wrap(text)
+         if title then
+            local bar = self.config["admonition_" .. kind:lower() .. "_bar"] or self.config.blockquote_bar
+            return self.config.admonition .. barred(text, bar) .. self.config["/admonition"]
+         end
+         text = barred(text, self.config.blockquote_bar)
+         -- a quote inside a quote is part of the outer one, on lines of its own; the outer quote
+         -- adds its bar in front of the inner one's
+         if depth > 0 then
+            return self.config.blockquote_nested .. text .. self.config["/blockquote_nested"]
+         end
+         return self.config.blockquote .. text .. self.config["/blockquote"]
       end
 
-      bt = barred(bt, self.config.blockquote_bar)
-      -- a quote inside a quote is part of the outer one, on lines of its own; the outer quote
-      -- adds its bar in front of the inner one's
-      if depth > 0 then
-         return self.config.blockquote_nested .. bt .. self.config["/blockquote_nested"]
+      if title then bt = title .. self.config.br .. bt end
+      -- An image is a block of its own, which ends the quote's block. The text before it and
+      -- the text after it are each a quote, so both have the quote's color and bar. (An image
+      -- is a hash by now; one typed as an <img> tag becomes one here.)
+      bt = bt:gsub("<img[^>]*>", function(image) return self:add_escape(image) end)
+      if not next(self.image_hashes) then return wrap(bt) end
+      local out, pos = {}, 1
+      local gap = self.config.nbsp
+      local function add(text)
+         -- without the empty lines that kept the image apart from the text around it
+         local before
+         repeat
+            before = text
+            text = text:gsub("^%s*<br%s*/>", ""):gsub("<br%s*/>%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+            if gap ~= "" and text:sub(1, #gap) == gap then text = text:sub(#gap + 1) end
+            if gap ~= "" and text:sub(-#gap) == gap then text = text:sub(1, -#gap - 1) end
+         until text == before
+         if text ~= "" then out[#out + 1] = wrap(text) end
       end
-      return self.config.blockquote .. bt .. self.config["/blockquote"]
+      for start, hash, after in bt:gmatch("()(" .. self.hash.identifier .. "%d+x)()") do
+         if self.image_hashes[hash] then
+            add(bt:sub(pos, start - 1))
+            out[#out + 1] = hash
+            pos = after
+         end
+      end
+      if pos == 1 then return wrap(bt) end
+      add(bt:sub(pos))
+      return table.concat(out)
    end
 
+   local from = 1
    while true do
-      local start, stop = find_blockquote(lines)
+      local start, stop = find_blockquote(lines, from)
       if not start then break end
+      from = stop + 1
       local text = process_blockquote(LibMarkdown.splice(lines, start, stop))
       local info = {
          line = text,
          type = "raw",
          html = text
       }
-      lines = LibMarkdown.splice(lines, start, stop, {info})
+      LibMarkdown.replace_range(lines, start, stop, info)
    end
-   return lines
+   return LibMarkdown.compact_lines(lines)
 end
 
 -- find and convert codeblocks.
 function LibMarkdown.codeblocks(self, lines)
-   local function find_codeblock(lines)
+   local function find_codeblock(lines, from)
       local start
-      for i,line in ipairs(lines) do
+      for i = from, #lines do
+         local line = lines[i]
          if line.type == "backticks" then start = i break
          elseif line.type == "indented" then start = i
          break end
@@ -1137,9 +1251,11 @@ function LibMarkdown.codeblocks(self, lines)
       return raw
    end
 
+   local from = 1
    while true do
-      local start, stop = find_codeblock(lines)
+      local start, stop = find_codeblock(lines, from)
       if not start then break end
+      from = stop + 1
       local text = process_codeblock(LibMarkdown.splice(lines, start, stop))
       -- the fence lines themselves are empty; their line breaks are stripped
       text = LibMarkdown.strip_paragraph_tags(text):gsub("  ", self.config.emsp)
@@ -1149,23 +1265,64 @@ function LibMarkdown.codeblocks(self, lines)
          type = "raw",
          html = text
       }
-      lines = LibMarkdown.splice(lines, start, stop, {info})
+      LibMarkdown.replace_range(lines, start, stop, info)
    end
-   return lines
+   return LibMarkdown.compact_lines(lines)
+end
+
+-- In a table row, marks the | of each UI escape sequence (as \3) so it doesn't end a cell: a
+-- color code, a |r after one, and the sequences with data and an end (|T...|t, |A...|a,
+-- |H...|h and the |h after its text, |K...|k, |W...|w). Any other | ends a cell, as a |n or a
+-- |r with no color before it does: |r|n| is a row of the cells r and n.
+function LibMarkdown.guard_table_sequences(s)
+   if not s:find("|", 1, true) then return s end
+   local out, pos, colors, link = {}, 1, 0, false
+   while true do
+      local bar = s:find("|", pos, true)
+      if not bar then break end
+      out[#out + 1] = s:sub(pos, bar - 1)
+      local letter = s:sub(bar + 1, bar + 1)
+      local close = LibMarkdown.ui_escape_ends[letter]
+      local _, stop = s:find("^|[cC]%x%x%x%x%x%x%x%x", bar)
+      if not stop then _, stop = s:find("^|[cC][nN][%w_]+:", bar) end
+      if stop then
+         colors = colors + 1
+         out[#out + 1] = "\3" .. s:sub(bar + 1, stop)
+      elseif (letter == "r" or letter == "R") and colors > 0 then
+         colors, stop = colors - 1, bar + 1
+         out[#out + 1] = "\3" .. letter
+      elseif letter == "h" and link then
+         link, stop = false, bar + 1
+         out[#out + 1] = "\3h"
+      else
+         if close then _, stop = s:find("^|" .. letter .. "[^|]+|" .. close:sub(2), bar) end
+         if stop then
+            link = link or letter == "H"
+            out[#out + 1] = "\3" .. s:sub(bar + 1, stop - 2) .. "\3" .. close:sub(2)
+         else
+            stop = bar
+            out[#out + 1] = "|"
+         end
+      end
+      pos = stop + 1
+   end
+   out[#out + 1] = s:sub(pos)
+   return table.concat(out)
 end
 
 -- splits a table row into its trimmed cells. Outer pipes are optional; \| is a pipe in a cell,
--- and so is a | inside a `code span`.
+-- and so is a | inside a `code span` or a UI escape sequence.
 function LibMarkdown.split_table_row(line)
    local s = line:gsub("\\|", "\1")
    -- code spans show a | as itself (encode_code doubles it), other text needs || for one
    s = s:gsub("(`+)(.-)%1", function(ticks, code) return ticks .. code:gsub("[|\1]", "\2") .. ticks end)
+   s = LibMarkdown.guard_table_sequences(s)
    s = s:match("^%s*(.-)%s*$")
    if s:sub(1, 1) == "|" then s = s:sub(2) end
    if s:sub(-1) == "|" then s = s:sub(1, -2) end
    local cells = {}
    for cell in (s .. "|"):gmatch("([^|]*)|") do
-      cells[#cells + 1] = (cell:match("^%s*(.-)%s*$"):gsub("\1", "||"):gsub("\2", "|"))
+      cells[#cells + 1] = (cell:match("^%s*(.-)%s*$"):gsub("\1", "||"):gsub("[\2\3]", "|"))
    end
    return cells
 end
@@ -1183,9 +1340,151 @@ function LibMarkdown.table_alignments(line)
    return aligns
 end
 
+-- Aligned columns. SimpleHTML can't lay out columns, but the game can measure text, so each cell
+-- is padded to its column's width with transparent textures of a width in pixels.
+
+-- returns the file, size, and flags of a table_font setting, or nil if it isn't a font
+function LibMarkdown.resolve_font(font)
+   if type(font) == "string" then font = _G[font] end
+   if type(font) ~= "table" then return nil end
+   local file, size, flags
+   if font.GetFont then file, size, flags = font:GetFont() else file, size, flags = font[1], font[2], font[3] end
+   if not file or not size or size <= 0 then return nil end
+   return file, size, flags or ""
+end
+
+-- the scale tables are measured at. Glyphs are placed on whole screen pixels, so a text's width
+-- isn't quite the same at every scale.
+function LibMarkdown.table_scale(config)
+   return config.table_scale or (UIParent and UIParent:GetEffectiveScale()) or 1
+end
+
+-- returns the width of text (with its UI escape sequences) in a font at a scale, or nil if it
+-- can't be measured, as outside the game. The tests replace this with a stand-in.
+function LibMarkdown.measure_text(text, file, size, flags, scale)
+   if not CreateFrame then return nil end
+   local measurer = LibMarkdown.measurer
+   if not measurer then
+      measurer = CreateFrame("Frame")
+      measurer:Hide()
+      measurer.text = measurer:CreateFontString()
+      LibMarkdown.measurer = measurer
+   end
+   local font = file .. "\0" .. size .. "\0" .. flags .. "\0" .. scale
+   if measurer.font ~= font then
+      measurer.font = nil
+      measurer:SetScale(scale)
+      if measurer.text:SetFont(file, size, flags) == false then return nil end
+      measurer.font = font
+   end
+   measurer.text:SetText(text)
+   return measurer.text:GetUnboundedStringWidth()
+end
+
+-- returns a rendered cell as the text the game draws, for measuring; nil if it has a line break
+-- or a block, such as an image, which a row of columns can't hold
+function LibMarkdown.drawn_text(self, html)
+   local s = self:unescape_special_chars(html)
+   if s:find("[&{]") then s = self:entities(s) end
+   s = self.escape_naked_angles(s)
+   for name in s:gmatch("</?(%a%w*)") do
+      name = name:lower()
+      if name == "br" or LibMarkdown.flow_blocks[name] or LibMarkdown.void_blocks[name] then return nil end
+   end
+   if s:gsub("||", ""):find("|n", 1, true) then return nil end
+   local format = self.config.table_link_format
+   if format then
+      s = s:gsub('<a%s[^>]*href="([^"]*)"[^>]*>(.-)</a>', function(href, text)
+         local ok, link = pcall(string.format, format, href, text)
+         return ok and link or nil
+      end)
+   end
+   s = s:gsub("<[^<>]*>", ""):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'):gsub("&amp;", "&")
+   return s
+end
+
+-- returns the width of drawn text in the table_font, or nil if it can't be measured
+function LibMarkdown.table_text_width(self, text)
+   local visible = text:gsub("|[cC]%x%x%x%x%x%x%x%x", ""):gsub("|[cC][nN][%w_]+:", ""):gsub("|[rR]", "")
+   if not visible:find("%S") then return 0 end
+   local file, size, flags = LibMarkdown.resolve_font(self.config.table_font)
+   local width = file and self.measure_text(text, file, size, flags, LibMarkdown.table_scale(self.config))
+   if width and width > 0 then return width end
+   -- the font may not have loaded yet, so this render isn't kept
+   self.measure_failed = true
+   return nil
+end
+
+-- a transparent texture width pixels wide. It's 1 high, since a height of 0 (the text's) would
+-- make the width a multiple of the height.
+local function table_spacer(width)
+   if width < 1 then return "" end
+   return "|TInterface\\Store\\ServicesAtlas:1:" .. width .. ":0:0:1024:1024:1023:1024:1023:1024|t"
+end
+
+-- returns a table's rows (lists of rendered cells, the header's first) as lines with aligned
+-- columns, or nil if they can't be measured or don't fit
+function LibMarkdown.table_grid(self, rows, aligns)
+   local config = self.config
+   if not LibMarkdown.resolve_font(config.table_font) or self.quote_in_list then return nil end
+
+   local widths, columns = {}, {}
+   for r, cells in ipairs(rows) do
+      widths[r] = {}
+      for c = 1, #aligns do
+         local drawn = self:drawn_text(cells[c])
+         local width = drawn and self:table_text_width(drawn)
+         if not width then return nil end
+         widths[r][c] = width
+         columns[c] = math.max(columns[c] or 0, math.ceil(width))
+      end
+   end
+
+   local gap = config.table_gap or 0
+   local total = gap * (#columns - 1)
+   for _, width in ipairs(columns) do total = total + width end
+
+   -- in a list item, each row starts under the item's text
+   local indent = string.rep(config.list_indent, self.list_depth or 0)
+   if config.table_width then
+      local outer = self:table_text_width(string.rep(config.blockquote_bar, self.quote_depth or 0) .. indent)
+      if not outer or total + outer > config.table_width then return nil end
+   end
+
+   local lines = {}
+   for r, cells in ipairs(rows) do
+      -- at is where the row's text has got to. Each spacer is rounded from there, so the
+      -- rounding doesn't add up along the row.
+      local out, at, left = {}, 0, 0
+      local function pad_to(x)
+         local width = math.floor(x - at + 0.5)
+         if width >= 1 then
+            out[#out + 1] = table_spacer(width)
+            at = at + width
+         end
+      end
+      for c, column in ipairs(columns) do
+         local spare = column - widths[r][c]
+         if widths[r][c] > 0 then
+            pad_to(left + ((aligns[c] == "right" and spare) or (aligns[c] == "center" and spare / 2) or 0))
+         end
+         out[#out + 1] = cells[c]
+         at, left = at + widths[r][c], left + column + gap
+      end
+      -- rows of one width stay aligned if the frame centers its text
+      pad_to(total)
+      lines[#lines + 1] = config.tr .. indent .. table.concat(out) .. config["/tr"]
+      if r == 1 and config.table_rule and total >= 1 then
+         lines[#lines + 1] = config.tr .. indent .. "|TInterface\\Buttons\\WHITE8X8:1:" .. math.floor(total + 0.5) ..
+                             ":0:0:8:8:0:8:0:8:" .. config.table_rule .. "|t" .. config["/tr"]
+      end
+   end
+   return lines
+end
+
 -- find GFM tables (a header row, a delimiter row, then rows up to a blank line) and convert
--- them to raw html. SimpleHTML can't lay out columns, so each row is a line of cells between
--- separators, and the header row is colored.
+-- them to raw html: with aligned columns if it can measure them (table_grid), or else each row a
+-- line of cells between separators. The header row is colored.
 function LibMarkdown.tables(self, lines)
    local i = 1
    while i < #lines do
@@ -1201,7 +1500,7 @@ function LibMarkdown.tables(self, lines)
             for c = 1, #head do
                out[c] = self.config[open] .. self:span_transform(cells[c] or "") .. self.config[close]
             end
-            return self.config.tr .. table.concat(out, self.config.table_sep) .. self.config["/tr"]
+            return out
          end
 
          local rows = { row(head, "th", "/th") }
@@ -1209,12 +1508,27 @@ function LibMarkdown.tables(self, lines)
             table.insert(rows, row(LibMarkdown.split_table_row(lines[r].line), "td", "/td"))
          end
 
-         local align = aligns[1]
-         for c = 2, #aligns do if aligns[c] ~= align then align = false end end
-         local open = self.config.table
-         if align then open = open:gsub("^<p>", '<p align="' .. align .. '">') end
+         -- a table that starts a list item has the item's marker on its first line
+         local after_marker = (self.list_depth or 0) > 0
+         for k = 1, i - 1 do after_marker = after_marker and lines[k].type == "blank" end
 
-         local text = open .. "\n" .. table.concat(rows, "\n") .. "\n" .. self.config["/table"]
+         local text
+         local grid = not after_marker and self:table_grid(rows, aligns)
+         if grid then
+            -- SimpleHTML shows a newline as a space, which would shift a row, so there are none
+            -- in the grid, and the mark takes out any that end up before it
+            self.grid_mark = self.grid_mark or self:hash_func("\0grid")
+            text = self.config.table .. self.grid_mark .. table.concat(grid) .. self.config["/table"]
+         else
+            for r, cells in ipairs(rows) do
+               rows[r] = self.config.tr .. table.concat(cells, self.config.table_sep) .. self.config["/tr"]
+            end
+            local align = aligns[1]
+            for c = 2, #aligns do if aligns[c] ~= align then align = false end end
+            local open = self.config.table
+            if align then open = open:gsub("^<p>", '<p align="' .. align .. '">') end
+            text = open .. "\n" .. table.concat(rows, "\n") .. "\n" .. self.config["/table"]
+         end
          lines = LibMarkdown.splice(lines, i, stop, { { line = text, type = "raw", html = text } })
       end
       i = i + 1
@@ -1314,7 +1628,7 @@ LibMarkdown.void_blocks = { img = true, hr = true }
 -- open tag is dropped, and tags still open when their block ends are closed with it.
 -- <br>, <img>, and <hr> are written self-closed.
 function LibMarkdown.flatten_blocks(text)
-   local out, stack, pos = {}, {}, 1
+   local out, stack, pos, memo = {}, {}, 1, {}
    local root_inlines = {} -- inline tags open outside any block
 
    -- the innermost block whose tags are actually in the output
@@ -1358,7 +1672,7 @@ function LibMarkdown.flatten_blocks(text)
       end
       if not lt then break end
 
-      local stop = LibMarkdown.tag_end(text, lt) or lt
+      local stop = LibMarkdown.tag_end(text, lt, memo) or lt
       local tag = text:sub(lt, stop)
       local closing, name = tag:match("^<(/?)(%a%w*)")
       local key = name and name:lower()
@@ -1429,18 +1743,141 @@ LibMarkdown.escape_table = {}
 
 function LibMarkdown.init_escape_table(self)
    self.escape_table = {}
+   -- for the emphasis rules: what each hash counts as, seen from before it and from after it
+   -- (true for punctuation on both sides)
+   self.escape_edges = {}
+   -- hashes for a text that's already escaped with other edges, by text and edges
+   self.escape_variants = {}
+   -- the text each hash stands for
+   self.escape_originals = {}
+   -- the hashes that stand for an <img>
+   self.image_hashes = {}
    for i = 1,#self.escape_chars do
       local c = self.escape_chars:sub(i,i)
       self.escape_table[c] = self:hash_func(c)
+      self.escape_edges[self.escape_table[c]] = true
+      self.escape_originals[self.escape_table[c]] = c
    end
 end
 
--- adds a new escape to the escape table.
-function LibMarkdown.add_escape(self, text)
-   if not self.escape_table[text] then
-      self.escape_table[text] = self:hash_func(text)
+-- adds a new escape to the escape table. To the emphasis rules it counts as punctuation, which
+-- starts and ends nearly everything that's escaped (`code`, [links], :shortcodes:), unless source
+-- is given: then as source's first and last characters do. Or class says what it counts as:
+-- "space", "punct", or "skip" for something with no width, such as a color code, which the rules
+-- look past. The same text escaped with different edges gets a hash for each, so what a url
+-- counts as doesn't depend on how it was first written in the document.
+function LibMarkdown.add_escape(self, text, source, class)
+   local edges = true
+   if class then
+      edges = class
+   elseif source and source ~= "" then
+      edges = { LibMarkdown.char_class(source, 1) or false, LibMarkdown.char_class_before(source, #source) or false }
    end
-   return self.escape_table[text]
+   if edges == true then
+      if not self.escape_table[text] then
+         local hash = self:hash_func(text)
+         self.escape_table[text] = hash
+         self.escape_originals[hash] = text
+         self.escape_edges[hash] = true
+         if text:find("^<img") then self.image_hashes[hash] = true end
+      end
+      return self.escape_table[text]
+   end
+   local key = text .. "\0" .. (class or (tostring(edges[1]) .. "," .. tostring(edges[2])))
+   local hash = self.escape_variants[key]
+   if not hash then
+      hash = self:hash_func(key)
+      self.escape_variants[key] = hash
+      self.escape_originals[hash] = text
+      self.escape_edges[hash] = edges
+   end
+   return hash
+end
+
+-- A | the library doubled is a hash until the end, so a url can have it back as it was typed.
+function LibMarkdown.typed_pipes(self, s)
+   local hash = self.escape_table["||"]
+   if hash and s then s = s:gsub(hash, "|") end
+   return s
+end
+
+-- A | starts a UI escape sequence, so one that doesn't start a sequence the game knows is
+-- written as ||, which shows one |: otherwise it would join whatever follows it, such as the
+-- color of emphasized text, into a broken sequence. \| is a | too. The sequences kept are colors
+-- (|cAARRGGBB, |cnNAME:, |r), |n, the grammar forms |1 to |7, and these with data and an end, on
+-- one line: |T...|t, |A...|a, |H...|h (and the |h after the link's text), |K...|k, and |W...|w.
+-- A sequence that's kept becomes a hash, so nothing in it is read as Markdown: not the _ in a
+-- texture's path, nor the :x: in |A:x:0:0|a. The grammar forms that end with a ; are kept up to
+-- it (|1A;B; |4one:many; |7one:many;), as is the ^ of |5^. The list is the one at
+-- https://warcraft.wiki.gg/wiki/UI_escape_sequences and https://warcraft.wiki.gg/wiki/Hyperlinks.
+-- To the emphasis rules a color code or |r isn't there (**|cffff0000red|r** is strong, after a
+-- letter too), |n is whitespace, and the others are punctuation.
+LibMarkdown.ui_escape_ends = { T = "|t", A = "|a", H = "|h", K = "|k", W = "|w" }
+LibMarkdown.ui_escape_patterns = { "^|[cC]%x%x%x%x%x%x%x%x", "^|[cC][nN][%w_]+:",
+   "^|[47][^;|\n]*;", "^|1[^;|\n]*;[^;|\n]*;", "^|5%^", "^|[rRnNh1-7]" }
+
+function LibMarkdown.guard_ui_escapes(self, t)
+   if not t:find("|", 1, true) then return t end
+   -- where s next is at or after from; each search starts where the last one for s ended, so
+   -- text with many sequences that never end is still read once
+   local known = {}
+   local hash_pattern = "^" .. self.hash.identifier .. "%d+x"
+   local function next_at(s, from)
+      local at = known[s]
+      if at == false then return nil end
+      if not at or at < from then
+         at = from - 1
+         -- the |h that starts a hash (|hash12x, a | before an escaped character) isn't an end
+         repeat at = t:find(s, at + 1, true) until not at or s ~= "|h" or not t:find(hash_pattern, at + 1)
+         known[s] = at or false
+      end
+      return at or nil
+   end
+
+   local out, pos = {}, 1
+   while true do
+      local bar = t:find("|", pos, true)
+      if not bar then break end
+      local before = t:sub(pos, bar - 1)
+      local following = t:sub(bar + 1, bar + 1)
+      local close = LibMarkdown.ui_escape_ends[following]
+      local _, stop
+      if before:sub(-1) == "\\" then
+         -- \| (a \\ is a hash by now, so this backslash isn't escaped itself)
+         before, stop = before:sub(1, -2), nil
+         table.insert(out, before)
+         table.insert(out, self:add_escape("||"))
+         pos = bar + 1
+      else
+         table.insert(out, before)
+         if following == "|" then
+            table.insert(out, "||")
+            pos = bar + 2
+         elseif t:find(hash_pattern, bar + 1) then
+            -- a | before a code span or an escaped character, whose hash starts with a letter
+         elseif close then
+            stop = next_at(close, bar + 2)
+            local newline = stop and next_at("\n", bar)
+            if newline and newline < stop then stop = nil else stop = stop and stop + 1 end
+         else
+            for _, pattern in ipairs(LibMarkdown.ui_escape_patterns) do
+               _, stop = t:find(pattern, bar)
+               if stop then break end
+            end
+         end
+         if stop then
+            local kind = following:lower()
+            local class = ((kind == "c" or kind == "r") and "skip") or (kind == "n" and "space") or nil
+            table.insert(out, self:add_escape(t:sub(bar, stop), nil, class))
+            pos = stop + 1
+         elseif following ~= "|" then
+            table.insert(out, self:add_escape("||"))
+            pos = bar + 1
+         end
+      end
+   end
+   table.insert(out, t:sub(pos))
+   return table.concat(out)
 end
 
 -- encode backspace-escaped characters in the markdown source.
@@ -1452,23 +1889,32 @@ function LibMarkdown.encode_backslash_escapes(self, t)
    return t
 end
 
+-- true if tag, a token of tokenize_html, is an <autolink>
+function LibMarkdown.is_autolink(tag)
+   return tag:find("^<https?:[^'\">%s]+>$") or tag:find("^<ftp:[^'\">%s]+>$") or
+          tag:find("^<mailto:[^'\">%s]+>$") or tag:find("^<[-.%w]+%@[-.%w]+>$")
+end
+
 -- escape characters that should not be disturbed by markdown.
 function LibMarkdown.escape_special_chars(self, text)
    local tokens = LibMarkdown.tokenize_html(text)
 
-   local out = ""
+   local out = {}
    for _, token in ipairs(tokens) do
       local t = token.text
       if token.type == "tag" then
+         -- <y | z> isn't a tag SimpleHTML can read or a link, so it's shown as text, with its |
+         local shown = not LibMarkdown.tag_end(t, 1) and not LibMarkdown.is_autolink(t)
          -- in tags, encode * and _ so they don't conflict with their use in markdown.
          t = t:gsub("%*", self.escape_table["*"])
          t = t:gsub("%_", self.escape_table["_"])
+         if shown then t = self:guard_ui_escapes(t) end
       else
-         t = self:encode_backslash_escapes(t)
+         t = self:encode_backslash_escapes(self:guard_ui_escapes(t))
       end
-      out = out .. t
+      out[#out + 1] = t
    end
-   return out
+   return table.concat(out)
 end
 
 -- unescape characters that have been encoded.
@@ -1476,8 +1922,7 @@ end
 -- them all and looks each up (rather than one pass over the text per escape). An escape can hold
 -- others, so passes repeat until the text stops changing. Hashes that aren't escapes are kept.
 function LibMarkdown.unescape_special_chars(self, t)
-   local originals = {}
-   for k, v in pairs(self.escape_table) do originals[v] = k end
+   local originals = self.escape_originals
    local pattern = self.hash.identifier .. "%d+x"
    while true do
       local before = t
@@ -1508,10 +1953,10 @@ function LibMarkdown.code_spans(self, s)
    s = s:gsub("\\\\", self.escape_table["\\"])
    s = s:gsub("\\`", self.escape_table["`"])
 
-   local pos = 1
+   local out, pos, copied = {}, 1, 1
    while true do
       local start, stop = s:find("`+", pos)
-      if not start then return s end
+      if not start then break end
       local count = stop - start + 1
       -- find a matching numbert of backticks
       local estart, estop = s:find(string.rep("`", count), stop+1)
@@ -1523,14 +1968,16 @@ function LibMarkdown.code_spans(self, s)
          code = code:gsub(self.escape_table["\\"], self.escape_table["\\"] .. self.escape_table["\\"])
          code = code:gsub(self.escape_table["`"], self.escape_table["\\"] .. self.escape_table["`"])
          code = self.config.code .. self:encode_code(code) .. self.config["/code"]
-         code = self:add_escape(code)
-         s = s:sub(1, start-1) .. code .. s:sub(estop+1)
-         pos = start + code:len()
+         out[#out + 1] = s:sub(copied, start - 1)
+         out[#out + 1] = self:add_escape(code)
+         pos, copied = estop + 1, estop + 1
       else
          pos = stop + 1
       end
    end
-   return s
+   if copied == 1 then return s end
+   out[#out + 1] = s:sub(copied)
+   return table.concat(out)
 end
 
 -- encode alt text... enodes &, and ".
@@ -1625,7 +2072,7 @@ function LibMarkdown.images(self, text)
    -- and alignment can come in any order after it
    local function inline_link(alt, link)
       local inner = link:sub(2, -2):match("^%s*(.-)%s*$")
-      local url = inner:match("^<(.-)>") or inner:match("^(%S+)")
+      local url = self:typed_pipes(inner:match("^<(.-)>") or inner:match("^(%S+)"))
       local title = inner:match('%s"(.-)"') or inner:match("%s'(.-)'")
       local width, height = link:match(' (%d+)[x,./: -]+(%d+)')
       local inline = self:inline_image(url, width, height, (" " .. inner .. " "):find("%sinline%s"))
@@ -1663,13 +2110,17 @@ end
 
 -- a link's text can show a url without it becoming a second, nested link
 function LibMarkdown.guard_link_text(self, text)
-   return (text:gsub("://", self:add_escape("://")):gsub("www%.", self:add_escape("www.")))
+   return (text:gsub("://", self:add_escape("://")):gsub("www%.", self:add_escape("www.", "www.")))
 end
 
 -- handle anchor references
 function LibMarkdown.anchors(self, text)
    -- lmd: simplehtml doesn't support title attributes
    local function anchor(url, label)
+      -- emphasis in the link's text is matched here, between the [ and ], and any * or _ left
+      -- over is literal, so emphasis can't start outside a link and end inside it. The config
+      -- strings go in as hashes: the passes still to come would read them as markup.
+      label = self:emphasis_spans(label, "punct", true):gsub("[%*_]", self.escape_table)
       return self:add_escape("<a href=\"" .. self:encode_alt(url) .. "\">") ..
              self:guard_link_text(label) .. self:add_escape("</a>")
    end
@@ -1692,7 +2143,8 @@ function LibMarkdown.anchors(self, text)
    end
 
    local function inline_link(label, link)
-      local url = LibMarkdown.link_destination(link)
+      -- the url is as it was typed, with one | where there was one
+      local url = self:typed_pipes((LibMarkdown.link_destination(link)))
       return anchor(url, label:sub(2, -2))
    end
 
@@ -1706,7 +2158,8 @@ end
 function LibMarkdown.auto_links(self, text)
    -- the whole link is protected, so the bare url pass doesn't link its text again
    local function link(s)
-      return self:add_escape("<a href=\"" .. s .. "\">" .. s .. "</a>")
+      -- the text shown needs || for each |; the url is as it was typed
+      return self:add_escape("<a href=\"" .. s .. "\">" .. s:gsub("||?", "||") .. "</a>")
    end
    local function mail(s)
       s = self:unescape_special_chars(s)
@@ -1731,8 +2184,24 @@ LibMarkdown.bare_url_patterns = { "%f[%w]https?://[^%s<>\"']+", "%f[%w]www%.[%w%
 function LibMarkdown.bare_links(self, text)
    local function linkify(s)
       local out, pos = {}, 1
+      -- each pattern's next match at or after pos, searched for again only once pos has passed
+      -- it: a search for a kind of url that isn't there reads to the end of the text
+      local found = {}
+      local function next_url()
+         local start, stop
+         for i, pattern in ipairs(LibMarkdown.bare_url_patterns) do
+            local match = found[i]
+            if match == nil or (match and match[1] < pos) then
+               local a, b = s:find(pattern, pos)
+               match = a and { a, b } or false
+               found[i] = match
+            end
+            if match and (not start or match[1] < start) then start, stop = match[1], match[2] end
+         end
+         return start, stop
+      end
       while true do
-         local start, stop = LibMarkdown.find_first(s, LibMarkdown.bare_url_patterns, pos)
+         local start, stop = next_url()
          if not start then break end
          local url = s:sub(start, stop)
          while true do
@@ -1743,9 +2212,9 @@ function LibMarkdown.bare_links(self, text)
             if trimmed == url then break end
             url = trimmed
          end
-         local href = url:match("^www%.") and ("http://" .. url) or url
+         local href = self:typed_pipes(url:match("^www%.") and ("http://" .. url) or url)
          table.insert(out, s:sub(pos, start - 1))
-         table.insert(out, self:add_escape('<a href="' .. href .. '">' .. url .. "</a>"))
+         table.insert(out, self:add_escape('<a href="' .. href .. '">' .. url .. "</a>", url))
          pos = start + #url
       end
       table.insert(out, s:sub(pos))
@@ -1769,9 +2238,12 @@ end
 -- returns the position of the ">" that ends the tag or comment starting at the "<" at
 -- pos, or nil if that "<" doesn't start one SimpleHTML could parse. SimpleHTML shows a
 -- whole document as raw text when any of it is malformed, and it needs quoted attributes.
-function LibMarkdown.tag_end(s, pos)
+function LibMarkdown.tag_end(s, pos, memo)
    if s:sub(pos, pos + 3) == "<!--" then
+      -- memo, a table kept for one pass over s, remembers that no comment ends from here on
+      if memo and memo.no_comment_end then return nil end
       local _, stop = s:find("-->", pos + 4, true)
+      if memo and not stop then memo.no_comment_end = true end
       return stop
    end
    local _, stop = s:find("^</%a%w*%s*>", pos)
@@ -1794,12 +2266,12 @@ end
 
 -- encodes every "<" that doesn't start a tag or comment (e.g. "x<y", "<3").
 function LibMarkdown.escape_naked_angles(s)
-   local out, pos = {}, 1
+   local out, pos, memo = {}, 1, {}
    while true do
       local lt = s:find("<", pos, true)
       if not lt then break end
       table.insert(out, s:sub(pos, lt - 1))
-      local stop = LibMarkdown.tag_end(s, lt)
+      local stop = LibMarkdown.tag_end(s, lt, memo)
       if stop then
          table.insert(out, s:sub(lt, stop))
          pos = stop + 1
@@ -1851,29 +2323,327 @@ function LibMarkdown.shortcodes(self, text)
    end))
 end
 
--- handles emphasis markers (* and _) in the text.
-function LibMarkdown.emphasis(self, text)
-   -- _ between two letters or digits is literal, so snake_case_names stay as they are
-   text = text:gsub("([%w\128-\255])(_+)(%f[%w\128-\255])", function(before, run)
-      return before .. self.escape_table["_"]:rep(#run)
-   end)
+-- Emphasis follows CommonMark's rules (spec 6.2, and "process emphasis" in its appendix A): runs
+-- of * and _ are classified by the characters around them, then closers are matched to openers.
 
-   -- ***both*** and ___both___ get a color of their own, not em's color nested in strong's
-   for _, s in ipairs {"%*%*%*", "___"} do
-      text = text:gsub(s .. "([^%s%*_].-)" .. s, function(inner)
-         if inner:find("%s$") then return nil end
-         return self.config.strong_em .. inner .. self.config["/strong_em"]
-      end)
+-- "space" or "punct" for each ASCII whitespace and punctuation character, by byte
+LibMarkdown.ascii_class = {}
+for b = 9, 13 do LibMarkdown.ascii_class[b] = "space" end
+LibMarkdown.ascii_class[32] = "space"
+for _, range in ipairs({ { 33, 47 }, { 58, 64 }, { 91, 96 }, { 123, 126 } }) do
+   for b = range[1], range[2] do LibMarkdown.ascii_class[b] = "punct" end
+end
+
+-- Unicode whitespace (the Zs category), as first and last code points
+LibMarkdown.unicode_spaces = { 0xA0,0xA0, 0x1680,0x1680, 0x2000,0x200A, 0x202F,0x202F, 0x205F,0x205F, 0x3000,0x3000 }
+
+-- Unicode punctuation and symbols (the P and S categories of Unicode 15.0.0) above ASCII, as first
+-- and last code points in ascending order. Generated from Python's unicodedata; tests/run_tests.py
+-- compares it with that.
+LibMarkdown.unicode_version = "15.0.0"
+LibMarkdown.unicode_punctuation = {
+   0xA1,0xA9, 0xAB,0xAC, 0xAE,0xB1, 0xB4,0xB4, 0xB6,0xB8, 0xBB,0xBB, 0xBF,0xBF, 0xD7,0xD7, 0xF7,0xF7,
+   0x2C2,0x2C5, 0x2D2,0x2DF, 0x2E5,0x2EB, 0x2ED,0x2ED, 0x2EF,0x2FF, 0x375,0x375, 0x37E,0x37E, 0x384,0x385,
+   0x387,0x387, 0x3F6,0x3F6, 0x482,0x482, 0x55A,0x55F, 0x589,0x58A, 0x58D,0x58F, 0x5BE,0x5BE, 0x5C0,0x5C0,
+   0x5C3,0x5C3, 0x5C6,0x5C6, 0x5F3,0x5F4, 0x606,0x60F, 0x61B,0x61B, 0x61D,0x61F, 0x66A,0x66D, 0x6D4,0x6D4,
+   0x6DE,0x6DE, 0x6E9,0x6E9, 0x6FD,0x6FE, 0x700,0x70D, 0x7F6,0x7F9, 0x7FE,0x7FF, 0x830,0x83E, 0x85E,0x85E,
+   0x888,0x888, 0x964,0x965, 0x970,0x970, 0x9F2,0x9F3, 0x9FA,0x9FB, 0x9FD,0x9FD, 0xA76,0xA76, 0xAF0,0xAF1,
+   0xB70,0xB70, 0xBF3,0xBFA, 0xC77,0xC77, 0xC7F,0xC7F, 0xC84,0xC84, 0xD4F,0xD4F, 0xD79,0xD79, 0xDF4,0xDF4,
+   0xE3F,0xE3F, 0xE4F,0xE4F, 0xE5A,0xE5B, 0xF01,0xF17, 0xF1A,0xF1F, 0xF34,0xF34, 0xF36,0xF36, 0xF38,0xF38,
+   0xF3A,0xF3D, 0xF85,0xF85, 0xFBE,0xFC5, 0xFC7,0xFCC, 0xFCE,0xFDA, 0x104A,0x104F, 0x109E,0x109F,
+   0x10FB,0x10FB, 0x1360,0x1368, 0x1390,0x1399, 0x1400,0x1400, 0x166D,0x166E, 0x169B,0x169C, 0x16EB,0x16ED,
+   0x1735,0x1736, 0x17D4,0x17D6, 0x17D8,0x17DB, 0x1800,0x180A, 0x1940,0x1940, 0x1944,0x1945, 0x19DE,0x19FF,
+   0x1A1E,0x1A1F, 0x1AA0,0x1AA6, 0x1AA8,0x1AAD, 0x1B5A,0x1B6A, 0x1B74,0x1B7E, 0x1BFC,0x1BFF, 0x1C3B,0x1C3F,
+   0x1C7E,0x1C7F, 0x1CC0,0x1CC7, 0x1CD3,0x1CD3, 0x1FBD,0x1FBD, 0x1FBF,0x1FC1, 0x1FCD,0x1FCF, 0x1FDD,0x1FDF,
+   0x1FED,0x1FEF, 0x1FFD,0x1FFE, 0x2010,0x2027, 0x2030,0x205E, 0x207A,0x207E, 0x208A,0x208E, 0x20A0,0x20C0,
+   0x2100,0x2101, 0x2103,0x2106, 0x2108,0x2109, 0x2114,0x2114, 0x2116,0x2118, 0x211E,0x2123, 0x2125,0x2125,
+   0x2127,0x2127, 0x2129,0x2129, 0x212E,0x212E, 0x213A,0x213B, 0x2140,0x2144, 0x214A,0x214D, 0x214F,0x214F,
+   0x218A,0x218B, 0x2190,0x2426, 0x2440,0x244A, 0x249C,0x24E9, 0x2500,0x2775, 0x2794,0x2B73, 0x2B76,0x2B95,
+   0x2B97,0x2BFF, 0x2CE5,0x2CEA, 0x2CF9,0x2CFC, 0x2CFE,0x2CFF, 0x2D70,0x2D70, 0x2E00,0x2E2E, 0x2E30,0x2E5D,
+   0x2E80,0x2E99, 0x2E9B,0x2EF3, 0x2F00,0x2FD5, 0x2FF0,0x2FFB, 0x3001,0x3004, 0x3008,0x3020, 0x3030,0x3030,
+   0x3036,0x3037, 0x303D,0x303F, 0x309B,0x309C, 0x30A0,0x30A0, 0x30FB,0x30FB, 0x3190,0x3191, 0x3196,0x319F,
+   0x31C0,0x31E3, 0x3200,0x321E, 0x322A,0x3247, 0x3250,0x3250, 0x3260,0x327F, 0x328A,0x32B0, 0x32C0,0x33FF,
+   0x4DC0,0x4DFF, 0xA490,0xA4C6, 0xA4FE,0xA4FF, 0xA60D,0xA60F, 0xA673,0xA673, 0xA67E,0xA67E, 0xA6F2,0xA6F7,
+   0xA700,0xA716, 0xA720,0xA721, 0xA789,0xA78A, 0xA828,0xA82B, 0xA836,0xA839, 0xA874,0xA877, 0xA8CE,0xA8CF,
+   0xA8F8,0xA8FA, 0xA8FC,0xA8FC, 0xA92E,0xA92F, 0xA95F,0xA95F, 0xA9C1,0xA9CD, 0xA9DE,0xA9DF, 0xAA5C,0xAA5F,
+   0xAA77,0xAA79, 0xAADE,0xAADF, 0xAAF0,0xAAF1, 0xAB5B,0xAB5B, 0xAB6A,0xAB6B, 0xABEB,0xABEB, 0xFB29,0xFB29,
+   0xFBB2,0xFBC2, 0xFD3E,0xFD4F, 0xFDCF,0xFDCF, 0xFDFC,0xFDFF, 0xFE10,0xFE19, 0xFE30,0xFE52, 0xFE54,0xFE66,
+   0xFE68,0xFE6B, 0xFF01,0xFF0F, 0xFF1A,0xFF20, 0xFF3B,0xFF40, 0xFF5B,0xFF65, 0xFFE0,0xFFE6, 0xFFE8,0xFFEE,
+   0xFFFC,0xFFFD, 0x10100,0x10102, 0x10137,0x1013F, 0x10179,0x10189, 0x1018C,0x1018E, 0x10190,0x1019C,
+   0x101A0,0x101A0, 0x101D0,0x101FC, 0x1039F,0x1039F, 0x103D0,0x103D0, 0x1056F,0x1056F, 0x10857,0x10857,
+   0x10877,0x10878, 0x1091F,0x1091F, 0x1093F,0x1093F, 0x10A50,0x10A58, 0x10A7F,0x10A7F, 0x10AC8,0x10AC8,
+   0x10AF0,0x10AF6, 0x10B39,0x10B3F, 0x10B99,0x10B9C, 0x10EAD,0x10EAD, 0x10F55,0x10F59, 0x10F86,0x10F89,
+   0x11047,0x1104D, 0x110BB,0x110BC, 0x110BE,0x110C1, 0x11140,0x11143, 0x11174,0x11175, 0x111C5,0x111C8,
+   0x111CD,0x111CD, 0x111DB,0x111DB, 0x111DD,0x111DF, 0x11238,0x1123D, 0x112A9,0x112A9, 0x1144B,0x1144F,
+   0x1145A,0x1145B, 0x1145D,0x1145D, 0x114C6,0x114C6, 0x115C1,0x115D7, 0x11641,0x11643, 0x11660,0x1166C,
+   0x116B9,0x116B9, 0x1173C,0x1173F, 0x1183B,0x1183B, 0x11944,0x11946, 0x119E2,0x119E2, 0x11A3F,0x11A46,
+   0x11A9A,0x11A9C, 0x11A9E,0x11AA2, 0x11B00,0x11B09, 0x11C41,0x11C45, 0x11C70,0x11C71, 0x11EF7,0x11EF8,
+   0x11F43,0x11F4F, 0x11FD5,0x11FF1, 0x11FFF,0x11FFF, 0x12470,0x12474, 0x12FF1,0x12FF2, 0x16A6E,0x16A6F,
+   0x16AF5,0x16AF5, 0x16B37,0x16B3F, 0x16B44,0x16B45, 0x16E97,0x16E9A, 0x16FE2,0x16FE2, 0x1BC9C,0x1BC9C,
+   0x1BC9F,0x1BC9F, 0x1CF50,0x1CFC3, 0x1D000,0x1D0F5, 0x1D100,0x1D126, 0x1D129,0x1D164, 0x1D16A,0x1D16C,
+   0x1D183,0x1D184, 0x1D18C,0x1D1A9, 0x1D1AE,0x1D1EA, 0x1D200,0x1D241, 0x1D245,0x1D245, 0x1D300,0x1D356,
+   0x1D6C1,0x1D6C1, 0x1D6DB,0x1D6DB, 0x1D6FB,0x1D6FB, 0x1D715,0x1D715, 0x1D735,0x1D735, 0x1D74F,0x1D74F,
+   0x1D76F,0x1D76F, 0x1D789,0x1D789, 0x1D7A9,0x1D7A9, 0x1D7C3,0x1D7C3, 0x1D800,0x1D9FF, 0x1DA37,0x1DA3A,
+   0x1DA6D,0x1DA74, 0x1DA76,0x1DA83, 0x1DA85,0x1DA8B, 0x1E14F,0x1E14F, 0x1E2FF,0x1E2FF, 0x1E95E,0x1E95F,
+   0x1ECAC,0x1ECAC, 0x1ECB0,0x1ECB0, 0x1ED2E,0x1ED2E, 0x1EEF0,0x1EEF1, 0x1F000,0x1F02B, 0x1F030,0x1F093,
+   0x1F0A0,0x1F0AE, 0x1F0B1,0x1F0BF, 0x1F0C1,0x1F0CF, 0x1F0D1,0x1F0F5, 0x1F10D,0x1F1AD, 0x1F1E6,0x1F202,
+   0x1F210,0x1F23B, 0x1F240,0x1F248, 0x1F250,0x1F251, 0x1F260,0x1F265, 0x1F300,0x1F6D7, 0x1F6DC,0x1F6EC,
+   0x1F6F0,0x1F6FC, 0x1F700,0x1F776, 0x1F77B,0x1F7D9, 0x1F7E0,0x1F7EB, 0x1F7F0,0x1F7F0, 0x1F800,0x1F80B,
+   0x1F810,0x1F847, 0x1F850,0x1F859, 0x1F860,0x1F887, 0x1F890,0x1F8AD, 0x1F8B0,0x1F8B1, 0x1F900,0x1FA53,
+   0x1FA60,0x1FA6D, 0x1FA70,0x1FA7C, 0x1FA80,0x1FA88, 0x1FA90,0x1FABD, 0x1FABF,0x1FAC5, 0x1FACE,0x1FADB,
+   0x1FAE0,0x1FAE8, 0x1FAF0,0x1FAF8, 0x1FB00,0x1FB92, 0x1FB94,0x1FBCA,
+}
+
+-- true if code point cp is in one of the ranges, a list of first and last code points in order
+function LibMarkdown.in_ranges(ranges, cp)
+   local low, high = 1, #ranges / 2
+   while low <= high do
+      local mid = math.floor((low + high) / 2)
+      if cp < ranges[2 * mid - 1] then high = mid - 1
+      elseif cp > ranges[2 * mid] then low = mid + 1
+      else return true end
+   end
+   return false
+end
+
+-- "space", "punct", or nil (any other character) for the character whose first byte is at pos
+function LibMarkdown.char_class(text, pos)
+   local b = text:byte(pos)
+   if not b then return "space" end
+   if b < 0x80 then return LibMarkdown.ascii_class[b] end
+   local cp, more
+   if b >= 0xF0 then cp, more = b - 0xF0, 3
+   elseif b >= 0xE0 then cp, more = b - 0xE0, 2
+   elseif b >= 0xC0 then cp, more = b - 0xC0, 1
+   else return nil end
+   for i = 1, more do
+      local c = text:byte(pos + i)
+      if not c or c < 0x80 or c > 0xBF then return nil end
+      cp = cp * 0x40 + (c - 0x80)
+   end
+   if LibMarkdown.in_ranges(LibMarkdown.unicode_spaces, cp) then return "space" end
+   if LibMarkdown.in_ranges(LibMarkdown.unicode_punctuation, cp) then return "punct" end
+   return nil
+end
+
+-- the same for the character whose last byte is at pos
+function LibMarkdown.char_class_before(text, pos)
+   local first = pos
+   while first > 1 and pos - first < 3 do
+      local b = text:byte(first)
+      if b < 0x80 or b > 0xBF then break end
+      first = first - 1
+   end
+   return LibMarkdown.char_class(text, first)
+end
+
+-- The class of the character that starts at pos (forward), or that ends at pos. Past either end
+-- of the text it's edge, or whitespace. A hash counts as the text it replaced did: punctuation
+-- for an escaped character, a code span, a link, a footnote reference, or a shortcode, which all
+-- start and end with it, and the url's own first and last characters for a bare url. A hash
+-- with no width (a color code) is looked past, to the character on its other side.
+function LibMarkdown.class_at(self, text, pos, forward, edge)
+   local id = self.hash.identifier
+   while true do
+      if pos < 1 or pos > #text then return edge or "space" end
+      local hash
+      if forward then
+         hash = text:match("^" .. id .. "%d+x", pos)
+      elseif text:byte(pos) == 120 then -- x, which ends every hash
+         hash = text:sub(math.max(1, pos - 40), pos):match(id .. "%d+x$")
+      end
+      local edges = hash and self.escape_edges[hash]
+      if edges == "skip" then
+         pos = forward and pos + #hash or pos - #hash
+      elseif edges == true then
+         return "punct"
+      elseif type(edges) == "string" then
+         return edges
+      elseif edges then
+         return edges[forward and 1 or 2] or nil
+      elseif forward then
+         return LibMarkdown.char_class(text, pos)
+      else
+         return LibMarkdown.char_class_before(text, pos)
+      end
+   end
+end
+
+-- raw html tags that have no closing tag
+LibMarkdown.void_tags = { br = true, img = true, hr = true }
+
+-- *em*, **strong**, and the _ forms. Each matched pair becomes the em or strong config strings;
+-- an em and a strong around the same text, as in ***both*** or **_both_**, become strong_em's.
+-- edge is the class of what's around the text: whitespace, or "punct" for a link's text.
+-- With protect, the config strings go in as hashes.
+function LibMarkdown.emphasis_spans(self, text, edge, protect)
+   if not text:find("[%*_]") then return text end
+
+   -- Emphasis can't start inside a raw html element and end outside it, or the reverse: the
+   -- color would run across the tag. Each open element is a context, and runs pair within one.
+   -- (head starts the list of runs, below; a context's floor is the last run before it)
+   local head = { index = 0 }
+   local last = head
+   local open, contexts = {}, 0
+   local function scan_tags(s)
+      for closing, name, rest in s:gmatch("<(/?)(%a%w*)([^<>]*)>") do
+         name = name:lower()
+         if closing == "/" then
+            for i = #open, 1, -1 do
+               if open[i].name == name then
+                  for j = #open, i, -1 do open[j] = nil end
+                  break
+               end
+            end
+         elseif not LibMarkdown.void_tags[name] and rest:sub(-1) ~= "/" then
+            contexts = contexts + 1
+            open[#open + 1] = { name = name, id = contexts, floor = last.index }
+         end
+      end
+   end
+
+   -- split the text into strings and delimiter runs; the runs that can open or close
+   -- emphasis form a linked list, the delimiter stack
+   local parts = {}
+   local pos = 1
+   while true do
+      local start = text:find("[%*_]", pos)
+      if not start then break end
+      local char = text:sub(start, start)
+      local _, stop = text:find(char == "*" and "^%*+" or "^_+", start)
+      local before = self:class_at(text, start - 1, false, edge)
+      local after = self:class_at(text, stop + 1, true, edge)
+      local left = after ~= "space" and (after ~= "punct" or before ~= nil)
+      local right = before ~= "space" and (before ~= "punct" or after ~= nil)
+      local run = { char = char, count = stop - start + 1, length = stop - start + 1, opens = {}, closes = {} }
+      if char == "*" then
+         run.can_open, run.can_close = left, right
+      else
+         -- _ can't open or close emphasis inside a word
+         run.can_open = left and (not right or before == "punct")
+         run.can_close = right and (not left or after == "punct")
+      end
+      if start > pos then
+         local s = text:sub(pos, start - 1)
+         if s:find("<", 1, true) then scan_tags(s) end
+         table.insert(parts, s)
+      end
+      table.insert(parts, run)
+      if run.can_open or run.can_close then
+         run.context = open[#open] and open[#open].id or 0
+         run.floor = open[#open] and open[#open].floor or 0
+         run.index = last.index + 1
+         run.prev, last.next = last, run
+         last = run
+      end
+      pos = stop + 1
+   end
+   if not head.next then return text end
+   if pos <= #text then table.insert(parts, text:sub(pos)) end
+
+   local function remove(run)
+      run.prev.next = run.next
+      if run.next then run.next.prev = run.prev end
+   end
+
+   -- Match each closer to the nearest opener before it. bottoms holds, for each kind of
+   -- closer, the index of the last run known to have no opener for it at or before it.
+   local bottoms = {}
+   local closer = head.next
+   while closer do
+      if not closer.can_close then
+         closer = closer.next
+      else
+         local key = closer.char .. (closer.can_open and "o" or "c") .. (closer.length % 3) .. ":" .. closer.context
+         local bottom = math.max(bottoms[key] or 0, closer.floor)
+         local opener = closer.prev
+         while opener.index > bottom do
+            -- a run that can both open and close doesn't pair with one whose length adds up
+            -- with its own to a multiple of 3, unless both lengths are multiples of 3
+            if opener.can_open and opener.char == closer.char and opener.context == closer.context and not
+               ((closer.can_open or opener.can_close) and closer.length % 3 ~= 0
+                and (opener.length + closer.length) % 3 == 0) then
+               break
+            end
+            opener = opener.prev
+         end
+         if opener.index > bottom then
+            local used = (opener.count >= 2 and closer.count >= 2) and 2 or 1
+            local match = { kind = used == 2 and "strong" or "em" }
+            table.insert(opener.opens, match)
+            table.insert(closer.closes, match)
+            opener.count, closer.count = opener.count - used, closer.count - used
+            -- the runs between the two can't match anything now
+            opener.next, closer.prev = closer, opener
+            if opener.count == 0 then remove(opener) end
+            if closer.count == 0 then
+               remove(closer)
+               closer = closer.next
+            end
+         else
+            bottoms[key] = closer.prev.index
+            if not closer.can_open then remove(closer) end
+            closer = closer.next
+         end
+      end
+   end
+
+   -- a run is shown as what it closed, then its unmatched characters, then what it opened
+   local tokens = {}
+   for _, part in ipairs(parts) do
+      if type(part) == "string" then
+         table.insert(tokens, part)
+      else
+         for _, match in ipairs(part.closes) do
+            table.insert(tokens, { close = match })
+            match.closed_at = #tokens
+         end
+         if part.count > 0 then table.insert(tokens, part.char:rep(part.count)) end
+         for i = #part.opens, 1, -1 do table.insert(tokens, { open = part.opens[i] }) end
+      end
+   end
+
+   -- an em right around a strong, or a strong right around an em, gets strong_em's color,
+   -- not one color nested in the other
+   for i = 1, #tokens - 1 do
+      local outer, inner = tokens[i].open, tokens[i + 1].open
+      if outer and inner and not outer.merged and outer.kind ~= "strong_em" and outer.kind ~= inner.kind
+         and inner.closed_at + 1 == outer.closed_at then
+         outer.kind, inner.merged = "strong_em", true
+      end
+   end
+
+   local out = {}
+   for _, token in ipairs(tokens) do
+      if type(token) == "string" then
+         table.insert(out, token)
+      else
+         local match = token.open or token.close
+         if not match.merged then
+            local s = self.config[(token.open and "" or "/") .. match.kind]
+            table.insert(out, protect and self:add_escape(s) or s)
+         end
+      end
+   end
+   return table.concat(out)
+end
+
+-- handles emphasis markers (* and _) and the other paired markers in the text.
+function LibMarkdown.emphasis(self, text)
+   -- The other markers are matched first, and their config strings go in as hashes: next to a
+   -- * or _ they count as the ~ = or ^ they replaced, and no later pass reads them as markup.
+   local function wrap(kind, inner)
+      return self:add_escape(self.config[kind]) .. inner .. self:add_escape(self.config["/" .. kind])
    end
 
    -- ~~strikethrough~~ and ==highlight==; the text inside can't start or end with a space
    text = text:gsub("~~([^%s~].-)~~", function(inner)
       if inner:find("%s$") then return nil end
-      return self.config.del .. inner .. self.config["/del"]
+      return wrap("del", inner)
    end)
    text = text:gsub("==([^%s=].-)==", function(inner)
       if inner:find("%s$") then return nil end
-      return self.config.mark .. inner .. self.config["/mark"]
+      return wrap("mark", inner)
    end)
 
    -- ^superscript^ and ~subscript~ (as in Pandoc), without spaces inside
@@ -1882,26 +2652,16 @@ function LibMarkdown.emphasis(self, text)
          -- ASCII ranges, not %w, which can match bytes of UTF-8 characters in some locales
          if self.config.script_glyphs then
             local out = inner:gsub("[0-9A-Za-z%+%-=%(%)]", glyphs)
-            if not out:find("[0-9A-Za-z%+%-=%(%)]") then return out end
+            -- an empty hash on each side, so the glyphs' ends count as the marker that was there
+            if not out:find("[0-9A-Za-z%+%-=%(%)]") then return self:add_escape("") .. out .. self:add_escape("") end
          end
-         return self.config[kind] .. inner .. self.config["/" .. kind]
+         return wrap(kind, inner)
       end
    end
    text = text:gsub("%^([^%s%^]+)%^", script("sup", LibMarkdown.superscripts))
    text = text:gsub("~([^%s~]+)~", script("sub", LibMarkdown.subscripts))
 
-   for _, s in ipairs {"%*%*", "%_%_"} do
-      text = text:gsub(s .. "([^%s%*%_])" .. s, self.config.strong .. "%1" .. self.config["/strong"])
-      text = text:gsub(s .. "([^%s][^<>]-[^%s][%*%_]?)" .. s, self.config.strong .. "%1" .. self.config["/strong"])
-      text = text:gsub(s .. "([^%s][^<>]-[^%s][%*%_]?)" .. s, self.config.strong .. "%1" .. self.config["/strong"])
-   end
-   for _, s in ipairs {"%*", "%_"} do
-      text = text:gsub(s .. "([^%s_])" .. s, self.config.em .. "%1" .. self.config["/em"])
-      text = text:gsub(s .. "(<strong>[^%s_]</strong>)" .. s, self.config.strong .. "%1" .. self.config["/strong"])
-      text = text:gsub(s .. "([^%s_][^<>_]-[^%s_])" .. s, self.config.em .. "%1" .. self.config["/em"])
-      text = text:gsub(s .. "([^<>_]-<strong>[^<>_]-</strong>[^<>_]-)" .. s, self.config.strong .. "%1" .. self.config["/strong"])
-   end
-   return text
+   return self:emphasis_spans(text)
 end
 
 -- SimpleHTML decodes only &amp; &lt; &gt; and &quot;, so other character references are
@@ -2034,7 +2794,9 @@ function LibMarkdown.strip_link_definitions(text)
    local linkdb = {}
 
    local function link_def(id, url, title)
-      id = id:match("%[(.+)%]"):lower()
+      id = id:match("%[(.+)%]")
+      if not id then return nil end -- "[]: x" defines nothing
+      id = id:lower()
       linkdb[id] = linkdb[id] or {}
       -- backslash escapes apply in the url, as in an inline link: Interface\\ICONS is Interface\ICONS
       if url then url = url:gsub("\\(%p)", "%1") end
@@ -2146,6 +2908,9 @@ function LibMarkdown.markdown(self, text)
    self.fence = nil
    self.list_depth = 0
    self.quote_depth = 0
+   self.quote_in_list = false
+   self.grid_mark = nil
+   self.measure_failed = false
 
    text = self:cleanup(text)
    text = self:protect(text)
@@ -2158,6 +2923,7 @@ function LibMarkdown.markdown(self, text)
    text = self:entities(text)
    text = self.escape_naked_angles(text) -- raw html blocks skip the span transforms
    text = self.flatten_blocks(text)
+   if self.grid_mark then text = text:gsub("%s*" .. self.grid_mark, "") end
    text = self.last_minute_lmd_fixes(text) -- LMD: added
    return text
 end
@@ -2192,7 +2958,16 @@ local function config_signature(config)
    add(LibMarkdown.config)
    for i, k in ipairs(keys) do keys[i] = tostring(k) end
    table.sort(keys)
-   for i, k in ipairs(keys) do keys[i] = k .. "=" .. tostring(config[k]) end
+   for i, k in ipairs(keys) do
+      local value = tostring(config[k])
+      -- what the font and scale are now: a font object can change, and a { file, size, flags }
+      -- table can be a new one each time
+      if k == "table_font" then
+         local file, size, flags = LibMarkdown.resolve_font(config[k])
+         value = file and (file .. ":" .. size .. ":" .. flags .. ":" .. LibMarkdown.table_scale(config)) or ""
+      end
+      keys[i] = k .. "=" .. value
+   end
    return table.concat(keys, "\1")
 end
 
@@ -2205,6 +2980,7 @@ function LibMarkdown.cached_markdown(self, text)
    local html = LibMarkdown.render_cache[key]
    if not html then
       html = self:markdown(text)
+      if self.measure_failed then return html end
       if LibMarkdown.render_cache_count >= LibMarkdown.render_cache_limit then
          LibMarkdown.render_cache, LibMarkdown.render_cache_count = {}, 0
       end
@@ -2250,6 +3026,38 @@ function LibMarkdown.ToHTML(self, param, options)
 
      return self.config.html .. self.config.body .. self:safe_markdown(text) .. self.config["/body"] .. self.config["/html"]
   end
+
+-- returns settings for text shown in frame, a SimpleHTML: what tables need to align their columns,
+-- read from the frame (its p font, width, scale, and hyperlink format), then the settings given.
+-- A value the renderer's own config has is kept. Set the frame's fonts and width first, and render
+-- the text again if they change.
+function LibMarkdown.FrameSettings(self, frame, settings)
+   local out = {}
+   local function read(key, method, ...)
+      if self.config[key] or not frame[method] then return end
+      local ok, value, size, flags = pcall(frame[method], frame, ...)
+      if not ok or not value then return end
+      if key == "table_font" then
+         out[key] = { value, size, flags }
+      elseif value ~= 0 then -- a frame that isn't laid out yet has no width
+         out[key] = value
+      end
+   end
+   read("table_font", "GetFont", "p")
+   read("table_width", "GetWidth")
+   read("table_scale", "GetEffectiveScale")
+   read("table_link_format", "GetHyperlinkFormat")
+   for k, v in pairs(settings or {}) do out[k] = v end
+   return out
+end
+
+-- renders text and shows it in frame, a SimpleHTML, with its tables fitted to the frame. Returns
+-- the html.
+function LibMarkdown.SetText(self, frame, text, settings)
+   local html = self:ToHTML(text, self:FrameSettings(frame, settings))
+   frame:SetText(html)
+   return html
+end
 
 -- Renders text; if that fails, reports the error through WoW's error handler (so BugSack and the
 -- like catch it) and returns the text as plain paragraphs instead, so a bug here can't break the

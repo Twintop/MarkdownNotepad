@@ -221,6 +221,17 @@ function FS:GetStringHeight()
 end
 function FS:SetFontObject(font) self._font = font end
 function FS:GetFont() return "Fonts\\FRIZQT__.TTF", 12, "" end
+function FS:SetFont(file, size, flags) self._file, self._size, self._flags = file, size, flags; return true end
+-- every character is half the font's size wide, and a texture as wide as it says
+function FS:GetUnboundedStringWidth()
+  local size, width = self._size or 12, 0
+  local text = self._text:gsub("|T[^|:]*:?([%d.]*):?([%d.]*)[^|]*|t", function(h, w)
+    h, w = tonumber(h) or 0, tonumber(w) or 0
+    width = width + (h == 0 and size * (w == 0 and 1 or w) or (w == 0 and h or w))
+    return ""
+  end)
+  return width + visibleLength(text) * size / 2
+end
 
 -- buttons
 local B = impl.Button
@@ -266,6 +277,13 @@ local H = impl.SimpleHTML
 function H:SetText(t) self._text = t end
 function H:GetText() return self._text end
 function H:GetContentHeight() return 120 end
+function H:SetFontObject(tag, font) self._fonts = self._fonts or {}; self._fonts[tag] = font end
+function H:GetFont(tag)
+  local font = self._fonts and self._fonts[tag or "p"]
+  if font then return font:GetFont() end
+end
+function H:SetHyperlinkFormat(format) self._linkFormat = format end
+function H:GetHyperlinkFormat() return self._linkFormat or "|H%s|h[%s]|h" end
 
 -- fonts
 local Fo = impl.Font
